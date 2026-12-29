@@ -77,6 +77,7 @@ input[type=checkbox] { width: 1.05rem; height: 1.05rem; margin: 0; accent-color:
 .nav .n { font-size: .85rem; }
 .nav:hover:not(:disabled) { background: color-mix(in srgb, var(--lift) 45%, transparent); }
 .nav[aria-current] { background: var(--lift); font-weight: 600; }
+.nav.over { background: var(--lift); box-shadow: inset 0 0 0 2px var(--act); }
 .bands .nav { padding-left: 0; border-radius: 0 6px 6px 0; }
 .bands .band { align-self: stretch; width: 14px; }
 .bands .nav:first-child .band { border-radius: 6px 6px 0 0; }
@@ -111,6 +112,9 @@ button.twist[aria-expanded="true"]::before { rotate: 90deg; }
 .row { display: flex; align-items: center; gap: .75rem; min-height: 3.4rem; padding-right: 1.25rem; content-visibility: auto; contain-intrinsic-size: auto 3.4rem; }
 .row:hover { background: var(--hover); }
 .row:has(:checked) { background: var(--body); }
+.row[draggable] { cursor: grab; }
+.row.moving { opacity: .45; }
+.ghost { position: fixed; top: -10rem; left: 0; max-width: 18rem; padding: .45rem .8rem; border-radius: 6px; background: var(--act); color: var(--on-act); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row > .band { align-self: stretch; width: 8px; }
 .check { display: grid; place-items: center; width: 1.75rem; align-self: stretch; cursor: pointer; }
 .text { flex: 1; min-width: 0; padding: .4rem 0; }

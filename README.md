@@ -16,6 +16,7 @@ One record per line, so you can edit it by hand and read its history. Only `url`
 
 ## Good to know
 - Edits are merged field by field when two devices save at once. If one deletes what the other edited, the edit wins.
+- Drag bookmarks onto a folder or category in the sidebar to move them. Tick several to drag them together; rest on a closed folder to open it.
 - Deleting a folder moves its bookmarks to the parent folder.
 - Pages under the same `github.io` address share browser storage, so do not publish code you don't trust there.
 

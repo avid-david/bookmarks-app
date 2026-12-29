@@ -38,6 +38,7 @@ let selected = new Set();
 let lastChecked = null;
 let allTags = false;
 let lastSync = 0;
+let drag = null; // { ids, over, since, peeked } while bookmarks are being dragged
 const openFolders = new Set(readLocal(OPEN_FOLDERS, []));
 
 // ---- start ----
@@ -120,14 +121,14 @@ function shell() {
     Object.entries(SORTS).map(([v, name]) => h('option', { value: v }, name)));
   $('#app').replaceChildren(
     h('button', { class: 'scrim', 'aria-label': 'Close menu', onclick: () => document.body.classList.remove('drawer') }),
-    h('nav', { id: 'side', 'aria-label': 'Categories, folders and tags' }),
+    h('nav', { id: 'side', 'aria-label': 'Categories, folders and tags', ondragover: dragOver, ondragleave: dragLeave, ondrop: dropOn }),
     h('main', { id: 'main' },
       h('header', { class: 'top' },
         h('button', { class: 'menu', onclick: () => document.body.classList.add('drawer') }, 'Menu'),
         search, sort,
         h('button', { class: 'primary', id: 'add', onclick: () => editBookmark(null) }, 'Add bookmark')),
       h('div', { id: 'banner' }), h('div', { id: 'head' }),
-      h('ul', { id: 'list', onclick: listClick }),
+      h('ul', { id: 'list', onclick: listClick, ondragstart: dragStart, ondragend: () => endDrag() }),
       h('div', { id: 'more' }), h('div', { id: 'bulk' })));
   new IntersectionObserver((entries) => {
     if (entries[0].isIntersecting && shown < results.length) { const from = shown; shown += PAGE; $('#list').append(...results.slice(from, shown).map(row)); }
@@ -149,7 +150,7 @@ function go(change) {
 
 /** Typing in the search box leaves the sidebar as it is, which keeps it quick on a phone. */
 function render(side = true) {
-  if (!store || !$('#main')) return;
+  if (!store || !$('#main') || drag) return; // endDrag() catches up; redrawing the row being dragged would lose the drag
   const { doc } = store;
   // Things may have been removed here or on another device.
   if (view.folder && !byId(doc.folders, view.folder)) view.folder = undefined;
@@ -226,10 +227,10 @@ function sidebar(doc) {
     section('Categories', () => editCategory(null)),
     h('div', { class: 'bands' },
       doc.categories.map((c) => navItem({ key: `c-${c.id}`, label: c.name, n: perCategory.get(c.id) ?? 0, color: c.color, active: view.category === c.id, onclick: () => go({ category: view.category === c.id ? undefined : c.id }) })),
-      bare > 0 && navItem({ key: 'c-none', label: 'No category', n: bare, color: 'none', active: view.category === null, onclick: () => go({ category: view.category === null ? undefined : null }) })),
+      navItem({ key: 'c-none', label: 'No category', n: bare, color: 'none', active: view.category === null, onclick: () => go({ category: view.category === null ? undefined : null }) })),
     section('Folders', () => editFolder(null)),
     tree(null),
-    loose > 0 && h('div', { class: 'branch' }, h('span', { class: 'twist' }), navItem({ key: 'f-none', label: 'No folder', n: loose, active: view.folder === null, onclick: () => go({ folder: view.folder === null ? undefined : null }) })),
+    h('div', { class: 'branch' }, h('span', { class: 'twist' }), navItem({ key: 'f-none', label: 'No folder', n: loose, active: view.folder === null, onclick: () => go({ folder: view.folder === null ? undefined : null }) })),
     tags.length > 0 && section('Tags'),
     h('div', { class: 'tags' },
       tags.slice(0, allTags ? undefined : 30).map(([t, n]) => h('button', {
@@ -273,7 +274,7 @@ function row(b) {
   const path = folderPath(doc, b.folder);
   const opens = linkKind(b.url) === 'open';
   const date = b.added && !Number.isNaN(Date.parse(b.added)) ? new Date(b.added) : null;
-  return h('li', { class: 'row', data: { id: b.id, color: c?.color ?? 'none' } },
+  return h('li', { class: 'row', draggable: store.canEdit && 'true', data: { id: b.id, color: c?.color ?? 'none' } },
     h('i', { class: 'band', title: c?.name ?? 'No category' }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: selected.has(b.id), 'aria-label': `Select ${b.title}` })),
     h('div', { class: 'text' },
@@ -310,6 +311,82 @@ async function listClick(e) {
   if (act === 'copy') {
     try { await navigator.clipboard.writeText(b.url); toast('Address copied. Paste it into the address bar.'); } catch { toast('Could not copy. Open Edit to see the address.'); }
   }
+}
+
+// ---- dragging bookmarks onto the sidebar ----
+
+function dragStart(e) {
+  const id = e.target.closest?.('.row')?.dataset.id;
+  if (!id || !store.canEdit) return;
+  const ids = selected.has(id) ? [...selected] : [id];
+  const dragged = ids.map((x) => byId(store.doc.bookmarks, x));
+  // The addresses go along too, so dropping on a tab or in another program still works.
+  e.dataTransfer.effectAllowed = 'copyMove';
+  e.dataTransfer.setData('text/plain', dragged.map((b) => b.url).join('\n'));
+  if (dragged.every((b) => linkKind(b.url) === 'open')) e.dataTransfer.setData('text/uri-list', dragged.map((b) => b.url).join('\r\n'));
+  const ghost = h('div', { class: 'ghost' }, ids.length > 1 ? count(ids.length) : dragged[0].title);
+  document.body.append(ghost);
+  e.dataTransfer.setDragImage(ghost, -12, -12);
+  drag = { ids, over: null, since: 0, peeked: new Set() };
+  // Changing the page before the browser has taken its picture can cancel the drag.
+  setTimeout(() => {
+    ghost.remove();
+    if (!drag) return;
+    for (const el of document.querySelectorAll('.row')) el.classList.toggle('moving', ids.includes(el.dataset.id));
+    if (matchMedia('(max-width: 760px)').matches) document.body.classList.add('drawer');
+  });
+}
+
+/** The folder or category under the pointer. */
+function dropTarget(e) {
+  const nav = e.target.closest('.branch')?.querySelector('.nav') ?? e.target.closest('.nav');
+  const [, type, id] = nav?.dataset.key.match(/^([fc])-(.+)$/) ?? [];
+  return type && { key: nav.dataset.key, field: type === 'f' ? 'folder' : 'category', id: id === 'none' ? null : id };
+}
+function markOver(key) {
+  drag.over = key;
+  for (const el of document.querySelectorAll('#side .nav')) el.classList.toggle('over', el.dataset.key === key);
+}
+
+function dragOver(e) {
+  const target = drag && dropTarget(e);
+  if (!target) { if (drag?.over) markOver(null); return; }
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  if (drag.over !== target.key) { markOver(target.key); drag.since = Date.now(); return; }
+  // Resting on a closed folder opens it. The browser repeats this event while the pointer is still.
+  const { doc } = store;
+  if (target.field === 'folder' && target.id && Date.now() - drag.since > 600 && !openFolders.has(target.id) && doc.folders.some((f) => f.parent === target.id)) {
+    openFolders.add(target.id); drag.peeked.add(target.id);
+    $('#side').replaceChildren(...sidebar(doc));
+    markOver(target.key);
+  }
+}
+function dragLeave(e) { if (drag && !e.currentTarget.contains(e.relatedTarget)) markOver(null); }
+
+function dropOn(e) {
+  const target = drag && dropTarget(e);
+  if (!target) return;
+  e.preventDefault();
+  const { field: key, id } = target;
+  const { doc } = store;
+  const dragged = drag.ids.map((x) => byId(doc.bookmarks, x)).filter(Boolean);
+  const moving = dragged.filter((b) => b[key] !== id);
+  endDrag(key === 'folder' && id ? ancestors(doc, id) : []);
+  const place = quoted(id ? byId(doc[key === 'folder' ? 'folders' : 'categories'], id)?.name ?? '' : `No ${key}`);
+  if (!moving.length) { toast(`Already in ${place}.`); return; }
+  selected.clear();
+  change(`Move ${moving.length === 1 ? quoted(moving[0].title) : count(moving.length)} to ${place}`, (d) => patchBookmarks(d, moving.map((b) => b.id), { [key]: id }));
+}
+
+/** Folders that opened on the way close again, except the ones leading to where the bookmarks went. */
+function endDrag(keep = []) {
+  if (!drag) return;
+  for (const id of drag.peeked) if (!keep.includes(id)) openFolders.delete(id);
+  drag = null;
+  writeLocal(OPEN_FOLDERS, [...openFolders]);
+  document.body.classList.remove('drawer');
+  render();
 }
 
 function empty(doc) {
