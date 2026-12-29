@@ -2,5 +2,5 @@
   "name": "bookmarks-app",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test tests/", "dev": "node dev/server.mjs" }
+  "scripts": { "test": "node --test", "dev": "node dev/server.mjs" }
 }

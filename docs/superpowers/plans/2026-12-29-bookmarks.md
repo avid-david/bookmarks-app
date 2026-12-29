@@ -1,6 +1,6 @@
 # Bookmark Manager Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** An installable web page that manages bookmarks stored in one JSON file in a private GitHub repo.
 
@@ -27,25 +27,25 @@
 ### Task 1: Document model
 Files: `src/model.js`, `tests/model.test.mjs`
 Produces: `emptyDoc()`, `parseDoc(text)`, `serializeDoc(doc)`, `linkKind(url)`, `urlKey(url)`, `folderPath(doc,id)`, `descendants(doc,id)`, `query(doc,{text,folder,category,tags,sort})`, `saveItem(doc,list,item)`, `removeBookmarks`, `patchBookmarks`, `removeFolder`, `removeCategory`, `renameTag`.
-- [ ] Failing tests, implementation, passing tests, commit
+- [x] Failing tests, implementation, passing tests, commit
 
 ### Task 2: Merge
 Files: `src/merge.js`, `tests/merge.test.mjs`
 Produces: `merge(base, local, remote) -> doc`
-- [ ] Failing tests, implementation, passing tests, commit
+- [x] Failing tests, implementation, passing tests, commit
 
 ### Task 3: Sync
 Files: `src/sync.js`, `tests/sync.test.mjs`, `dev/mock-github.mjs`
 Produces: `GitHubFile({owner,repo,token,fetch,api})` with `read()` and `write(text,sha,message)`; `Store({remote,storage})` with `change(label,fn)`, `undo()`, `sync()`.
-- [ ] Failing tests, implementation, passing tests, commit
+- [x] Failing tests, implementation, passing tests, commit
 
 ### Task 4: Brave import (private data repo)
 Reads Brave's file without changing it; writes `bookmarks.json`. Check: link and folder counts match, every link has a category.
-- [ ] Script, counts, commit
+- [x] Script, counts, commit
 
 ### Task 5: Interface
 Files: `index.html`, `styles.css`, `src/app.js`, `sw.js`, `manifest.webmanifest`, `dev/server.mjs`
-- [ ] Build, then drive every feature against the local test server at desktop and phone sizes
+- [x] Build, then drive every feature against the local test server at desktop and phone sizes
 
 ### Task 6: Publish
-- [ ] Private data repo, public app repo, GitHub Pages, check the live page and the real API
+- [x] Private data repo, public app repo, GitHub Pages, check the live page and the real API
