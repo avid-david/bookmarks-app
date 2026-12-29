@@ -99,7 +99,8 @@ button.twist[aria-expanded="true"]::before { rotate: 90deg; }
 /* header */
 .top { position: sticky; top: 0; z-index: 2; display: flex; gap: .6rem; padding: .85rem 1.25rem; background: var(--page); }
 .top #search { flex: 1; min-width: 0; font-size: 1.1rem; }
-.top #sort { width: auto; }
+.sort { display: flex; align-items: center; gap: .5rem; color: var(--soft); white-space: nowrap; }
+.sort select { width: auto; color: var(--ink); }
 .banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin: 0 1.25rem .75rem; padding: .6rem .85rem; border: 1px solid var(--danger); border-radius: 6px; }
 #head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem 1rem; padding: 0 1.25rem .5rem; min-height: 2.75rem; }
 #head h2 { font-size: 1.2rem; }
@@ -171,6 +172,7 @@ dialog form > .actions .danger { margin-left: auto; }
 .connect li { margin-bottom: .4rem; }
 .connect a { color: var(--act); }
 
+@media (max-width: 1000px) { .sort span { display: none; } }
 @media (max-width: 760px) {
   :root { --tap: 2.75rem; }
   input, select, textarea { font-size: 16px; } /* stops iPhones zooming in on focus */
@@ -183,7 +185,8 @@ dialog form > .actions .danger { margin-left: auto; }
   .menu { display: block; }
   .top { flex-wrap: wrap; padding: .6rem .75rem; gap: .5rem; }
   .top #search { flex: 1 1 calc(100% - 6rem); }
-  .top #sort { order: 3; flex: 1; }
+  .sort { order: 3; flex: 1 1 9rem; min-width: 0; }
+  .sort select { flex: 1; min-width: 0; }
   .top #add { order: 4; }
   #head { padding: 0 .75rem .4rem; }
   .banner { margin: 0 .75rem .6rem; }

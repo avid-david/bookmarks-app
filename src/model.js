@@ -2,7 +2,11 @@
 
 export const VERSION = 1;
 export const COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'blue', 'violet', 'grey', 'white', 'gold', 'silver'];
-export const SORTS = { 'added-desc': 'Newest first', 'added-asc': 'Oldest first', title: 'Name', site: 'Site' };
+export const SORTS = {
+  'added-desc': 'Date, newest first', 'added-asc': 'Date, oldest first',
+  title: 'Title, A to Z', 'title-desc': 'Title, Z to A',
+  site: 'Site, A to Z', 'site-desc': 'Site, Z to A',
+};
 const LISTS = ['categories', 'folders', 'bookmarks'];
 
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -101,6 +105,8 @@ const bookmarkText = (b) => {
 const ORDER = {
   title: (a, b) => collator.compare(a.title, b.title),
   site: (a, b) => siteCollator.compare(site(a.url), site(b.url)) || collator.compare(a.title, b.title),
+  'title-desc': (a, b) => ORDER.title(b, a),
+  'site-desc': (a, b) => siteCollator.compare(site(b.url), site(a.url)) || collator.compare(a.title, b.title),
   'added-desc': (a, b) => (a.added < b.added ? 1 : a.added > b.added ? -1 : 0),
   'added-asc': (a, b) => (a.added < b.added ? -1 : a.added > b.added ? 1 : 0),
 };

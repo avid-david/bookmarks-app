@@ -117,7 +117,7 @@ function shell() {
     id: 'search', type: 'search', placeholder: 'Search bookmarks', 'aria-label': 'Search bookmarks', value: view.text, autocomplete: 'off', enterkeyhint: 'search',
     oninput: () => { view.text = search.value; viewChanged(false); },
   });
-  const sort = h('select', { id: 'sort', 'aria-label': 'Sort by', onchange: () => setSetting('sort', sort.value, `Sort by ${SORTS[sort.value].toLowerCase()}`) },
+  const sort = h('select', { id: 'sort', 'aria-label': 'Sort by', onchange: () => setSetting('sort', sort.value, `Sort by ${SORTS[sort.value].replace(/^./, (c) => c.toLowerCase())}`) },
     Object.entries(SORTS).map(([v, name]) => h('option', { value: v }, name)));
   $('#app').replaceChildren(
     h('button', { class: 'scrim', 'aria-label': 'Close menu', onclick: () => document.body.classList.remove('drawer') }),
@@ -125,7 +125,7 @@ function shell() {
     h('main', { id: 'main' },
       h('header', { class: 'top' },
         h('button', { class: 'menu', onclick: () => document.body.classList.add('drawer') }, 'Menu'),
-        search, sort,
+        search, h('label', { class: 'sort' }, h('span', {}, 'Sort by'), sort),
         h('button', { class: 'primary', id: 'add', onclick: () => editBookmark(null) }, 'Add bookmark')),
       h('div', { id: 'banner' }), h('div', { id: 'head' }),
       h('ul', { id: 'list', onclick: listClick, ondragstart: dragStart, ondragend: () => endDrag() }),
@@ -516,7 +516,7 @@ function editBookmark(id, preset = {}, done) {
   const el = dialog({
     title: old ? 'Edit bookmark' : 'Add bookmark',
     save: old ? 'Save changes' : 'Add bookmark',
-    body: [h('label', { class: 'field' }, h('span', {}, 'Address'), url, hint), field('Name', title),
+    body: [h('label', { class: 'field' }, h('span', {}, 'Address'), url, hint), field('Title', title),
       h('div', { class: 'pair' }, field('Folder', folder), field('Category', category)),
       h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Tags'), tags.input), tags.box), field('Note', note)],
     onsave: () => {

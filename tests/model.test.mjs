@@ -44,6 +44,8 @@ test('sorts by title, date and site', () => {
   assert.equal(ids(query(doc(), { sort: 'added-desc' })), 'bac');
   assert.equal(ids(query(doc(), { sort: 'added-asc' })), 'cab');
   assert.equal(ids(query(doc(), { sort: 'site' })), 'cba');
+  assert.equal(ids(query(doc(), { sort: 'title-desc' })), 'acb');
+  assert.equal(ids(query(doc(), { sort: 'site-desc' })), 'abc');
 });
 test('only safe schemes become links', () => {
   assert.equal(linkKind('https://a.b'), 'open');
