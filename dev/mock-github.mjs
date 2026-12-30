@@ -1,4 +1,4 @@
-// An in-memory stand-in for the three GitHub API calls the app makes. Used by the tests and `npm run dev`.
+// An in-memory stand-in for the few GitHub API calls the app makes. Used by the tests and `npm run dev`.
 import { createHash } from 'node:crypto';
 
 export const TEST_KEY = 'test-key';
@@ -9,16 +9,17 @@ export const blobSha = (text) => {
 
 export class MockGitHub {
   constructor(text = null) {
-    this.text = text; this.offline = false; this.stale = null; this.dropReply = false; this.beforeWrite = null; this.messages = [];
+    this.first = this.text = text; this.offline = false; this.stale = null; this.dropReply = false; this.beforeWrite = null; this.messages = [];
   }
 
   handle(method, path, headers, body) {
     const auth = headers.authorization ?? headers.Authorization;
     if (auth !== `Bearer ${TEST_KEY}`) return [401, { message: 'Bad credentials' }];
-    const m = path.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/(contents|git\/blobs)\/([^?]+))?/);
+    const m = path.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/(contents|git\/blobs|commits)(?:\/([^?]+))?)?/);
     if (!m || m[2] === 'missing') return [404, { message: 'Not Found' }];
     if (!m[3]) return [200, { full_name: `${m[1]}/${m[2]}`, private: m[2] !== 'public' }];
-    const text = this.stale ?? this.text;
+    if (m[3] === 'commits') return [200, [{ sha: 'latest' }, { sha: 'first' }]];
+    const text = path.endsWith('?ref=first') ? this.first : this.stale ?? this.text;
     if (method === 'GET') {
       if (text === null) return [404, { message: 'Not Found' }];
       const b64 = Buffer.from(text).toString('base64');
@@ -37,7 +38,7 @@ export class MockGitHub {
 
   fetch = async (url, { method = 'GET', headers = {}, body } = {}) => {
     if (this.offline) throw new TypeError('Failed to fetch');
-    const [status, json] = this.handle(method, new URL(url).pathname, headers, body);
+    const [status, json] = this.handle(method, new URL(url).pathname + new URL(url).search, headers, body);
     if (this.dropReply && method === 'PUT') { this.dropReply = false; throw new TypeError('Failed to fetch'); }
     return new Response(JSON.stringify(json), { status });
   };

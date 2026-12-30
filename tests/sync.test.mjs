@@ -127,3 +127,9 @@ test('undoing an add still works after its title was looked up', async () => {
   await s.sync(); assert.equal(s.doc.bookmarks[1].title, 'Real');
   s.undo(); await s.sync(); assert.equal(inFile(gh), 'a');
 });
+test('the first version of the file can be read after later saves', async () => {
+  const github = new MockGitHub('one');
+  const file = new GitHubFile({ owner: 'a', repo: 'b', token: TEST_KEY, fetch: github.fetch });
+  await file.write('two', (await file.read()).sha, 'x');
+  assert.deepEqual([(await file.read()).text, (await file.readFirst()).text], ['two', 'one']);
+});

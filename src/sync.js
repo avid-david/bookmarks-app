@@ -46,10 +46,10 @@ export class GitHubFile {
     throw new SyncError('access', `The access key is not allowed to change ${this.name}. It needs Contents: Read and write.`);
   }
 
-  /** { text, sha }, or null when the repo has no bookmarks file yet. */
-  async read() {
+  /** { text, sha }, or null when the repo has no bookmarks file yet. `ref` picks an older version. */
+  async read(ref) {
     let file;
-    try { file = await this.#call(`/contents/${this.path}`); } catch (e) {
+    try { file = await this.#call(`/contents/${this.path}${ref ? `?ref=${ref}` : ''}`); } catch (e) {
       if (e.kind !== 'missing') throw e;
       try { await this.#call(''); } catch (e2) {
         throw e2.kind === 'missing' ? new SyncError('access', `Can't see ${this.name}. Check the repo name, and that the access key includes this repo.`) : e2;
@@ -59,6 +59,16 @@ export class GitHubFile {
     // Files over 1 MB come back without their content.
     if (file.encoding !== 'base64') file = { ...(await this.#call(`/git/blobs/${file.sha}`)), sha: file.sha };
     return { text: fromBase64(file.content), sha: file.sha };
+  }
+
+  /** The very first version of the file. */
+  async readFirst() {
+    let first = null;
+    for (let page = 1; ; page++) {
+      const list = await this.#call(`/commits?path=${this.path}&per_page=100&page=${page}`);
+      first = list.at(-1)?.sha ?? first;
+      if (list.length < 100) return first && this.read(first);
+    }
   }
 
   async write(text, sha, message) {

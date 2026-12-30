@@ -7,6 +7,7 @@ import { GitHubFile, Store } from './sync.js';
 const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
 const API = LOCAL ? `${location.origin}/api` : 'https://api.github.com';
 const CONNECTION = 'bookmarks:connection';
+const addon = globalThis.chrome?.storage ? globalThis.chrome : null; // set when this page runs inside the browser add-on
 const OPEN = 'bookmarks:open-categories';
 const PAGE = 150;
 
@@ -74,12 +75,17 @@ document.addEventListener('keydown', (e) => {
     else if (selected.size && !box?.value) { selected.clear(); render(); }
   }
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (!addon && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 function start(s) {
   store = s;
   shell();
-  store.addEventListener('change', () => { if (store.status !== 'syncing') lastSync = Date.now(); render(); });
+  let told = null;
+  store.addEventListener('change', () => {
+    if (store.status !== 'syncing') lastSync = Date.now();
+    if (addon && store.status === 'saved' && told !== store.doc) { told = store.doc; addon.runtime.sendMessage({ type: 'sync' }).catch(() => {}); }
+    render();
+  });
   render();
   store.sync();
   quickAdd();
@@ -119,6 +125,7 @@ function showConnect(message) {
           return;
         }
         writeLocal(CONNECTION, connection);
+        await addon?.storage.local.set({ connection });
         start(next);
       },
     },
@@ -156,7 +163,6 @@ function shell() {
 
 function viewChanged(side = true) {
   shown = PAGE;
-  lastChecked = null; // the ticks themselves stay, so bookmarks can be collected from several places
   render(side);
   $('#main').scrollTop = 0;
 }
@@ -312,14 +318,16 @@ async function listClick(e) {
   const b = id && byId(store.doc.bookmarks, id);
   if (!b) return;
   const box = e.target.matches('input[type=checkbox]');
-  // Ctrl or Shift works anywhere on the row, links included. A click on the space around the checkbox reaches the checkbox by itself.
-  if (box || ((e.ctrlKey || e.metaKey || e.shiftKey) && !e.target.closest('.check'))) {
+  // Ctrl+click selects anywhere on the row. Shift+click selects up to here, except on the title, address, category and tags,
+  // which keep their own meaning. A click on the space around the checkbox reaches the checkbox by itself.
+  if (box || ((e.ctrlKey || e.metaKey || (e.shiftKey && !e.target.closest('.title, .site, .in, .tag'))) && !e.target.closest('.check'))) {
     if (!box) e.preventDefault();
     const on = box ? e.target.checked : e.shiftKey || !selected.has(id);
     e.target.closest('.row').querySelector('input').checked = on;
     const order = results.map((x) => x.id);
-    const [from, to] = [order.indexOf(e.shiftKey && lastChecked ? lastChecked : id), order.indexOf(id)].sort((x, y) => x - y);
-    for (const x of order.slice(Math.max(from, 0), to + 1)) if (on) selected.add(x); else selected.delete(x);
+    const reach = e.shiftKey && order.includes(lastChecked) && (!on || selected.has(lastChecked));
+    const [from, to] = [order.indexOf(reach ? lastChecked : id), order.indexOf(id)].sort((x, y) => x - y);
+    for (const x of order.slice(from, to + 1)) if (on) selected.add(x); else selected.delete(x);
     lastChecked = id;
     if (to - from > 0) render(); else $('#bulk').replaceChildren(...bulkBar());
     return;
@@ -656,11 +664,13 @@ function showSettings() {
     title: 'Settings',
     body: [
       field('Appearance', select, 'Saved in your file, so it applies on every device.'),
-      h('div', { class: 'field' }, h('span', {}, 'Save this page'),
+      addon ? h('div', { class: 'field' }, h('span', {}, 'This browser'),
+        h('small', {}, 'Ctrl+D saves the page you are on. Bookmarks in this browser can follow what you do here, and the other way round.'),
+        h('div', { class: 'actions' }, h('a', { class: 'button', href: 'extension/sync.html', target: '_blank' }, 'Sync and shortcut'))) : h('div', { class: 'field' }, h('span', {}, 'Save this page'),
         h('small', {}, 'Drag this button to your bookmarks bar. Click it on any page to save that page here.'),
         h('a', { class: 'bookmarklet', href: script, onclick: (e) => { e.preventDefault(); toast('Drag this button to your bookmarks bar instead of clicking it.'); } }, 'Save this page')),
       h('div', { class: 'field' }, h('span', {}, 'Keyboard'),
-        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click selects a range, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search. In the sidebar, Shift+click a category or tag to combine it with what is showing.')),
+        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click on an empty part of a row selects everything from the last one you selected, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search. Shift+click a category or tag, in the sidebar or on a bookmark, to combine it with what is showing.')),
       h('div', { class: 'field' }, h('span', {}, 'This device'),
         h('small', {}, `Connected to bookmarks.json in ${store.remote.name}.`),
         h('div', { class: 'actions' },
@@ -670,6 +680,7 @@ function showSettings() {
             onclick: () => {
               if (store.dirty) { toast('Wait for your last changes to be saved first.'); return; }
               localStorage.removeItem(CONNECTION); localStorage.removeItem(store.cacheKey);
+              addon?.storage.local.clear();
               el.close(); store = null; location.reload();
             },
           }, 'Disconnect this device'))),
@@ -698,5 +709,8 @@ function quickAdd() {
 // ---- go: last, once everything above exists ----
 
 const saved = readLocal(CONNECTION, null);
+const popup = !!addon?.extension.getViews({ type: 'popup' }).includes(window);
+document.documentElement.classList.toggle('popup', popup);
 if (saved) start(new Store({ remote: new GitHubFile({ ...saved, api: API }), storage: localStorage }));
+else if (popup) { addon.tabs.create({ url: 'index.html' }); window.close(); } // a popup would close while the key is being made
 else showConnect();

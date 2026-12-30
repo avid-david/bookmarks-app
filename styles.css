@@ -204,3 +204,19 @@ dialog h2 { font-size: 1.25rem; margin-bottom: 1rem; }
   .bulk { padding-inline: .75rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* inside the browser add-on */
+.popup, .popup body { width: 30rem; height: 580px; overflow: hidden; }
+.popup dialog { inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; }
+.popup dialog form > .actions { position: sticky; bottom: -1.25rem; margin: 0 -1.25rem -1.25rem; padding: .75rem 1.25rem; background: var(--page); border-top: 1px solid var(--line); }
+a.button { display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 .85rem; border: 1px solid var(--line); border-radius: 6px; background: var(--lift); color: inherit; text-decoration: none; }
+.sync { max-width: 46rem; }
+.sync > * + * { margin-top: .75rem; }
+.sync h1 { margin: 0; }
+.sync h2 { margin-top: 2rem; font-size: 1.15rem; }
+.sync h3 { margin: 1.25rem 0 0; font-size: 1rem; }
+.sync .state { font-weight: 600; }
+.sync details { border-top: 1px solid var(--line); }
+.sync summary { padding: .6rem 0; cursor: pointer; }
+.sync details ul { max-height: 24rem; margin: 0 0 .75rem; padding-left: 1.3rem; overflow: auto; }
+.sync li { overflow-wrap: anywhere; }
