@@ -155,6 +155,11 @@ export function removeFolder(doc, id) {
     bookmarks: doc.bookmarks.map((b) => (b.folder === id ? { ...b, folder: parent } : b)),
   };
 }
+/** The folder, everything below it, and every bookmark in any of them. */
+export function removeFolderWithContents(doc, id) {
+  const gone = descendants(doc, id);
+  return { ...doc, folders: doc.folders.filter((f) => !gone.has(f.id)), bookmarks: doc.bookmarks.filter((b) => !gone.has(b.folder)) };
+}
 export const removeCategory = (doc, id) => ({
   ...doc,
   categories: doc.categories.filter((c) => c.id !== id),

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  emptyDoc, parseDoc, serializeDoc, linkKind, urlKey, folderPath, descendants, query,
-  saveItem, removeBookmarks, patchBookmarks, removeFolder, removeCategory, renameTag,
+  emptyDoc, normalize, parseDoc, serializeDoc, linkKind, urlKey, folderPath, descendants, query,
+  saveItem, removeBookmarks, patchBookmarks, removeFolder, removeFolderWithContents, removeCategory, renameTag,
 } from '../src/model.js';
 
 const doc = () => parseDoc(JSON.stringify({
@@ -108,4 +108,11 @@ test('removing a category clears it; renaming a tag can merge or remove it', () 
   assert.equal(removeCategory(doc(), 'c1').bookmarks[1].category, null);
   assert.deepEqual(renameTag(doc(), 'light', 'Guide').bookmarks[1].tags, ['Guide']);
   assert.deepEqual(renameTag(doc(), 'light', null).bookmarks[1].tags, ['Guide']);
+});
+test('removing a folder with its contents takes the subfolders and nothing else', () => {
+  const b = (id, folder) => ({ id, title: id, url: `https://${id}.x`, folder });
+  const d = normalize({ folders: [{ id: 'f', name: 'F', parent: null }, { id: 'g', name: 'G', parent: 'f' }, { id: 'h', name: 'H', parent: null }], bookmarks: [b('1', 'f'), b('2', 'g'), b('3', 'h'), b('4', null)] });
+  const after = removeFolderWithContents(d, 'f');
+  assert.equal(after.folders.map((f) => f.id).join(''), 'h');
+  assert.equal(after.bookmarks.map((x) => x.id).join(''), '34');
 });

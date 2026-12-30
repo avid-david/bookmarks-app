@@ -1,6 +1,6 @@
 import {
   COLORS, SORTS, newId, cleanTags, linkKind, site, urlKey, byId, folderPath, descendants, compareNames, query,
-  saveItem, removeBookmarks, patchBookmarks, removeFolder, removeCategory, renameTag,
+  saveItem, removeBookmarks, patchBookmarks, removeFolder, removeFolderWithContents, removeCategory, renameTag,
 } from './model.js';
 import { GitHubFile, Store } from './sync.js';
 
@@ -167,6 +167,15 @@ function go(change) {
   viewChanged();
 }
 
+/** Show just this folder, category or tag. With Shift, narrow what is already showing. Choosing the same one again takes it off. */
+function choose(e, key, value) {
+  const tag = key === 'tags';
+  const on = tag ? view.tags.includes(value) : view[key] === value;
+  if (e.shiftKey) { go({ [key]: tag ? (on ? view.tags.filter((t) => t !== value) : [...view.tags, value]) : on ? undefined : value }); return; }
+  const filters = view.tags.length + (view.folder !== undefined) + (view.category !== undefined);
+  go({ folder: undefined, category: undefined, tags: [], ...(!(on && filters === 1) && { [key]: tag ? [value] : value }) });
+}
+
 /** Typing in the search box leaves the sidebar as it is, which keeps it quick on a phone. */
 function render(side = true) {
   if (!store || !$('#main') || drag) return; // endDrag() catches up; redrawing the row being dragged would lose the drag
@@ -233,7 +242,7 @@ function sidebar(doc) {
         class: 'twist', data: { key: `twist-${f.id}` }, 'aria-expanded': String(open), 'aria-label': `Subfolders of ${f.name}`,
         onclick: () => { if (open) openFolders.delete(f.id); else openFolders.add(f.id); if (open && current.has(f.id)) view.folder = f.id; writeLocal(OPEN_FOLDERS, [...openFolders]); viewChanged(); },
       }) : h('span', { class: 'twist' }),
-      navItem({ key: `f-${f.id}`, label: f.name, n: total(f.id), active: view.folder === f.id, onclick: () => go({ folder: view.folder === f.id ? undefined : f.id }) })),
+      navItem({ key: `f-${f.id}`, label: f.name, n: total(f.id), active: view.folder === f.id, onclick: (e) => choose(e, 'folder', f.id) })),
     kids && open && tree(f.id));
   }));
 
@@ -245,16 +254,16 @@ function sidebar(doc) {
     navItem({ key: 'all', label: 'All bookmarks', n: doc.bookmarks.length, active: any, onclick: () => go({ folder: undefined, category: undefined, tags: [] }) }),
     section('Categories', () => editCategory(null)),
     h('div', { class: 'bands' },
-      doc.categories.map((c) => navItem({ key: `c-${c.id}`, label: c.name, n: perCategory.get(c.id) ?? 0, color: c.color, active: view.category === c.id, onclick: () => go({ category: view.category === c.id ? undefined : c.id }) })),
-      navItem({ key: 'c-none', label: 'No category', n: bare, color: 'none', active: view.category === null, onclick: () => go({ category: view.category === null ? undefined : null }) })),
+      doc.categories.map((c) => navItem({ key: `c-${c.id}`, label: c.name, n: perCategory.get(c.id) ?? 0, color: c.color, active: view.category === c.id, onclick: (e) => choose(e, 'category', c.id) })),
+      navItem({ key: 'c-none', label: 'No category', n: bare, color: 'none', active: view.category === null, onclick: (e) => choose(e, 'category', null) })),
     section('Folders', () => editFolder(null)),
     tree(null),
-    h('div', { class: 'branch' }, h('span', { class: 'twist' }), navItem({ key: 'f-none', label: 'No folder', n: loose, active: view.folder === null, onclick: () => go({ folder: view.folder === null ? undefined : null }) })),
+    h('div', { class: 'branch' }, h('span', { class: 'twist' }), navItem({ key: 'f-none', label: 'No folder', n: loose, active: view.folder === null, onclick: (e) => choose(e, 'folder', null) })),
     tags.length > 0 && section('Tags'),
     h('div', { class: 'tags' },
       tags.slice(0, allTags ? undefined : 30).map(([t, n]) => h('button', {
         class: 'tag', data: { key: `t-${t}` }, 'aria-pressed': String(view.tags.includes(t)),
-        onclick: () => go({ tags: view.tags.includes(t) ? view.tags.filter((x) => x !== t) : [...view.tags, t] }),
+        onclick: (e) => choose(e, 'tags', t),
       }, t, h('span', { class: 'n' }, n))),
       tags.length > 30 && h('button', { class: 'quiet', data: { key: 'all-tags' }, onclick: () => { allTags = !allTags; render(); } }, allTags ? 'Show fewer' : `Show all ${tags.length}`)),
     h('button', { class: 'quiet settings', data: { key: 'settings' }, onclick: showSettings }, 'Settings'),
@@ -329,8 +338,8 @@ async function listClick(e) {
   if (!button) return;
   const { act, tag, folder } = button.dataset;
   if (act === 'edit') editBookmark(id);
-  if (act === 'tag' && !view.tags.includes(tag)) go({ tags: [...view.tags, tag] });
-  if (act === 'folder') go({ folder });
+  if (act === 'tag' && !view.tags.includes(tag)) choose(e, 'tags', tag);
+  if (act === 'folder' && view.folder !== folder) choose(e, 'folder', folder);
   if (act === 'copy') {
     try { await navigator.clipboard.writeText(b.url); toast('Address copied. Paste it into the address bar.'); } catch { toast('Could not copy. Open Edit to see the address.'); }
   }
@@ -471,7 +480,7 @@ function toast(text, canUndo = false) {
 // ---- dialogs ----
 
 /** onsave returns an error message to keep the dialog open, or nothing to close it. */
-function dialog({ title, body, save = 'Save', onsave, remove, onremove }) {
+function dialog({ title, body, save = 'Save', onsave, remove, onremove, removeAll, onremoveAll }) {
   const error = h('p', { class: 'error', role: 'alert' });
   const close = () => el.close();
   const el = h('dialog', { 'aria-label': title, onclose: () => el.remove() },
@@ -480,7 +489,7 @@ function dialog({ title, body, save = 'Save', onsave, remove, onremove }) {
       h('div', { class: 'actions' },
         onsave && h('button', { class: 'primary' }, save),
         h('button', { type: 'button', onclick: close }, onsave ? 'Cancel' : 'Close'),
-        remove && h('button', { type: 'button', class: 'danger', onclick: () => { onremove(); close(); } }, remove))));
+        h('div', { class: 'removes' }, [[remove, onremove], [removeAll, onremoveAll]].map(([label, fn]) => label && h('button', { type: 'button', class: 'danger', onclick: () => { fn(); close(); } }, label))))));
   document.body.append(el);
   el.showModal();
   return el;
@@ -608,7 +617,11 @@ function editMany(ids) {
 function editFolder(id, parent = null) {
   const old = id ? byId(store.doc.folders, id) : null;
   const name = h('input', { value: old?.name ?? '', autocomplete: 'off' });
-  const inside = folderSelect(old ? old.parent : parent, { first: [['', 'Top level']], exclude: old ? descendants(store.doc, id) : new Set() });
+  const below = old ? descendants(store.doc, id) : new Set();
+  const inIt = store.doc.bookmarks.filter((b) => below.has(b.folder)).length;
+  const leave = () => { if (view.folder === undefined && old.parent) go({ folder: old.parent }); };
+  const contents = [inIt > 0 && count(inIt), below.size > 1 && count(below.size - 1, 'subfolder')].filter(Boolean).join(' and ');
+  const inside = folderSelect(old ? old.parent : parent, { first: [['', 'Top level']], exclude: below });
   dialog({
     title: old ? 'Edit folder' : 'New folder',
     save: old ? 'Save changes' : 'Create folder',
@@ -621,8 +634,10 @@ function editFolder(id, parent = null) {
       change(old ? `Edit folder ${quoted(n)}` : `Create folder ${quoted(n)}`, (d) => saveItem(d, 'folders', item));
       return undefined;
     },
-    remove: old && 'Delete folder',
-    onremove: () => { view.folder = old.parent ?? undefined; change(`Delete folder ${quoted(old.name)}, keep its bookmarks`, (d) => removeFolder(d, id)); },
+    remove: old && (contents ? 'Delete folder, keep contents' : 'Delete folder'),
+    onremove: () => { if (change(`Delete folder ${quoted(old.name)}${contents && ', keep its contents'}`, (d) => removeFolder(d, id))) leave(); },
+    removeAll: contents && `Delete folder with ${contents}`,
+    onremoveAll: () => { if (change(`Delete folder ${quoted(old.name)} with ${contents}`, (d) => removeFolderWithContents(d, id))) leave(); },
   });
   name.focus();
 }
@@ -682,7 +697,7 @@ function showSettings() {
         h('small', {}, 'Drag this button to your bookmarks bar. Click it on any page to save that page here.'),
         h('a', { class: 'bookmarklet', href: script, onclick: (e) => { e.preventDefault(); toast('Drag this button to your bookmarks bar instead of clicking it.'); } }, 'Save this page')),
       h('div', { class: 'field' }, h('span', {}, 'Keyboard'),
-        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click selects a range, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search.')),
+        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click selects a range, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search. In the sidebar, Shift+click a folder, category or tag to combine it with what is showing.')),
       h('div', { class: 'field' }, h('span', {}, 'This device'),
         h('small', {}, `Connected to bookmarks.json in ${store.remote.name}.`),
         h('div', { class: 'actions' },

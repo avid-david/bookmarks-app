@@ -157,7 +157,8 @@ dialog h2 { font-size: 1.25rem; margin-bottom: 1rem; }
 .error { color: var(--danger); }
 .error:not(:empty) { margin-bottom: .75rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
-dialog form > .actions .danger { margin-left: auto; }
+.removes { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-left: auto; }
+.removes button { white-space: normal; }
 .swatches { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1rem; }
 .swatches legend { font-weight: 600; margin-bottom: .25rem; }
 .swatches label { position: relative; cursor: pointer; }
