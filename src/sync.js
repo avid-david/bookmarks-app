@@ -1,5 +1,5 @@
 // Keeps the document in step with bookmarks.json in a private GitHub repo.
-import { emptyDoc, parseDoc, serializeDoc } from './model.js';
+import { byId, emptyDoc, parseDoc, serializeDoc } from './model.js';
 import { merge } from './merge.js';
 
 export class SyncError extends Error {
@@ -79,6 +79,7 @@ export class Store extends EventTarget {
   #sha = null;
   #labels = [];
   #undo = [];
+  #redo = [];
   #old = new Set(); // versions we replaced
   #lastWrite = -Infinity;
   #running = null;
@@ -110,16 +111,29 @@ export class Store extends EventTarget {
     if (after === before) return false;
     this.#undo.push({ label, before, after });
     if (this.#undo.length > 50) this.#undo.shift();
+    this.#redo = [];
     this.#edit(after, label);
     return true;
   }
 
   /** Reverse the latest edit without touching edits made since on other devices. Returns its label. */
-  undo() {
-    if (!this.canUndo) return null;
-    const { label, before, after } = this.#undo.pop();
-    this.#edit(merge(after, before, this.doc), `Undo: ${label}`);
-    return label;
+  undo() { return this.#step(this.#undo, this.#redo, 'after', 'before', 'Undo'); }
+  redo() { return this.#step(this.#redo, this.#undo, 'before', 'after', 'Redo'); }
+
+  #step(from, to, base, target, word) {
+    if (!this.canEdit || !from.length) return null;
+    const entry = from.pop();
+    to.push(entry);
+    // A looked-up title is not somebody's edit, so it must not stop an added bookmark from being taken back.
+    const settle = (doc) => ({
+      ...doc,
+      bookmarks: doc.bookmarks.map((b) => {
+        const now = b.titlePending && byId(this.doc.bookmarks, b.id);
+        return now && !now.titlePending ? { ...b, title: now.title, titlePending: undefined } : b;
+      }),
+    });
+    this.#edit(merge(settle(entry[base]), settle(entry[target]), this.doc), `${word}: ${entry.label}`);
+    return entry.label;
   }
 
   #edit(doc, label) {
@@ -164,7 +178,9 @@ export class Store extends EventTarget {
       const labels = this.#labels.splice(0);
       const message = labels.length > 1 ? `${labels.length} changes: ${labels.join('; ')}`.slice(0, 300) : labels[0] ?? 'Update bookmarks';
       try {
-        const sha = await this.remote.write(serializeDoc(sent), this.#sha, message);
+        // The title lookup in the data repo runs only for saves that ask for it.
+        const ask = sent.bookmarks.some((b) => b.titlePending) ? '\n\nLook up titles' : '';
+        const sha = await this.remote.write(serializeDoc(sent), this.#sha, message + ask);
         if (this.#sha) this.#old.add(this.#sha);
         this.#old.delete(sha);
         this.#lastWrite = Date.now();

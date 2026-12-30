@@ -38,6 +38,8 @@ let selected = new Set();
 let lastChecked = null;
 let allTags = false;
 let lastSync = 0;
+let typedLast = false; // whether typing a search came after the latest edit
+let titlesUntil = 0; // check for looked-up titles until this time
 let drag = null; // { ids, over, since, peeked } while bookmarks are being dragged
 const openFolders = new Set(readLocal(OPEN_FOLDERS, []));
 
@@ -48,13 +50,29 @@ window.addEventListener('online', () => store?.sync());
 window.addEventListener('offline', () => store?.sync());
 window.addEventListener('beforeunload', (e) => { if (store?.dirty) e.preventDefault(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastSync > 10_000) store?.sync(); });
-setInterval(() => { if (store && !document.hidden && (store.error || store.dirty)) store.sync(); }, 30_000);
+setInterval(() => {
+  if (!store || document.hidden) return;
+  const waiting = Date.now() < titlesUntil && store.doc.bookmarks.some((b) => b.titlePending);
+  if (store.error || store.dirty || waiting) store.sync();
+}, 20_000);
 document.addEventListener('keydown', (e) => {
-  if (!store || document.querySelector('dialog[open]')) return;
-  const typing = e.target.matches('input:not([type=checkbox]), textarea, select');
-  if (e.key === '/' && !typing) { e.preventDefault(); $('#search').focus(); }
-  if (e.key === 'Escape') document.body.classList.remove('drawer');
-  if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !typing) { e.preventDefault(); undo(); }
+  if (!store || !$('#main') || document.querySelector('dialog[open]')) return;
+  const box = e.target.matches('input:not([type=checkbox]), textarea') ? e.target : null;
+  const key = e.key.toLowerCase();
+  const act = (fn) => { e.preventDefault(); fn(); };
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    // In the search box these belong to the text first, and to the bookmarks once there is nothing to do there.
+    const redoing = key === 'y' || (key === 'z' && e.shiftKey);
+    if ((key === 'z' || redoing) && !(box?.value && typedLast)) act(redoing ? redo : undo);
+    if (key === 'a' && !e.shiftKey && !(box?.value && box.selectionEnd - box.selectionStart < box.value.length)) act(selectAll);
+    return;
+  }
+  if (key === '/' && !box) act(() => $('#search').focus());
+  if (key === 'delete' && !box && selected.size) act(deleteSelected);
+  if (key === 'escape') {
+    if (document.body.classList.contains('drawer')) document.body.classList.remove('drawer');
+    else if (selected.size && !box?.value) { selected.clear(); render(); }
+  }
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
@@ -115,7 +133,7 @@ const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {
 function shell() {
   const search = h('input', {
     id: 'search', type: 'search', placeholder: 'Search bookmarks', 'aria-label': 'Search bookmarks', value: view.text, autocomplete: 'off', enterkeyhint: 'search',
-    oninput: () => { view.text = search.value; viewChanged(false); },
+    oninput: () => { typedLast = true; view.text = search.value; viewChanged(false); },
   });
   const sort = h('select', { id: 'sort', 'aria-label': 'Sort by', onchange: () => setSetting('sort', sort.value, `Sort by ${SORTS[sort.value].replace(/^./, (c) => c.toLowerCase())}`) },
     Object.entries(SORTS).map(([v, name]) => h('option', { value: v }, name)));
@@ -137,7 +155,7 @@ function shell() {
 
 function viewChanged(side = true) {
   shown = PAGE;
-  selected.clear(); lastChecked = null;
+  lastChecked = null; // the ticks themselves stay, so bookmarks can be collected from several places
   render(side);
   $('#main').scrollTop = 0;
 }
@@ -403,25 +421,36 @@ function bulkBar() {
   document.body.classList.toggle('selecting', selected.size > 0);
   if (!selected.size) return [];
   const ids = [...selected];
+  const hidden = selected.size - results.filter((b) => selected.has(b.id)).length;
   return [h('div', { class: 'bulk', role: 'region', 'aria-label': 'Selected bookmarks' },
     h('strong', {}, `${selected.size.toLocaleString()} selected`),
-    selected.size < results.length && h('button', { onclick: () => { selected = new Set(results.map((b) => b.id)); render(); } }, `Select all ${results.length.toLocaleString()}`),
+    hidden > 0 && h('span', { class: 'hidden' }, hidden === selected.size ? 'none in this list' : `${hidden.toLocaleString()} not in this list`),
+    selected.size - hidden < results.length && h('button', { title: 'Ctrl+A', onclick: selectAll }, `Select all ${results.length.toLocaleString()}`),
     h('button', { disabled: !store.canEdit, onclick: () => editMany(ids) }, 'Move or tag'),
-    h('button', { class: 'danger', disabled: !store.canEdit, onclick: () => { selected.clear(); change(`Delete ${count(ids.length)}`, (d) => removeBookmarks(d, ids)); } }, 'Delete'),
-    h('button', { onclick: () => { selected.clear(); render(); } }, 'Clear'))];
+    h('button', { class: 'danger', title: 'Delete key', disabled: !store.canEdit, onclick: deleteSelected }, 'Delete'),
+    h('button', { title: 'Esc', onclick: () => { selected.clear(); render(); } }, 'Clear'))];
+}
+
+function selectAll() { for (const b of results) selected.add(b.id); render(); }
+function deleteSelected() {
+  const ids = [...selected];
+  if (change(`Delete ${count(ids.length)}`, (d) => removeBookmarks(d, ids))) selected.clear();
 }
 
 // ---- changing things ----
 
 function change(label, fn) {
   if (!store.canEdit) { toast('Editing is off until this device is back in touch with GitHub.'); return false; }
+  typedLast = false;
   if (store.change(label, fn)) toast(label, true);
   return true;
 }
 const setSetting = (key, value, label) => change(label, (d) => ({ ...d, settings: { ...d.settings, [key]: value } }));
-function undo() {
-  const label = store.undo();
-  if (label) toast(`Undone: ${label}`);
+const undo = () => step('undo', 'Undone');
+const redo = () => step('redo', 'Redone');
+function step(which, done) {
+  const label = store[which]();
+  toast(label ? `${done}: ${label}` : store.canEdit ? `Nothing to ${which}.` : 'Editing is off until this device is back in touch with GitHub.');
 }
 
 let toastTimer;
@@ -502,7 +531,7 @@ function editBookmark(id, preset = {}, done) {
   if (id && !old) return;
   const from = old ?? { title: '', url: '', folder: view.folder ?? null, category: view.category ?? null, tags: view.tags, note: '', ...preset };
   const url = h('input', { type: 'text', inputmode: 'url', value: from.url, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
-  const title = h('input', { value: from.title, autocomplete: 'off' });
+  const title = h('input', { value: from.titlePending ? '' : from.title, autocomplete: 'off', placeholder: 'Leave empty to use the page’s title' });
   const folder = folderSelect(from.folder);
   const category = categorySelect(from.category);
   const tags = tagInput(from.tags);
@@ -523,7 +552,10 @@ function editBookmark(id, preset = {}, done) {
       const v = address();
       if (!v) return 'Enter an address.';
       try { new URL(v); } catch { return 'That address is not complete. It should look like https://example.com.'; }
-      const next = { title: title.value.trim() || v, url: v, folder: folder.value || null, category: category.value || null, tags: tags.value(), note: note.value.trim() };
+      // Without a title the address stands in until the data repo has looked up the real one.
+      const titlePending = !title.value.trim() && /^https?:/i.test(v) ? true : undefined;
+      if (titlePending) titlesUntil = Date.now() + 5 * 60_000;
+      const next = { title: title.value.trim() || v, titlePending, url: v, folder: folder.value || null, category: category.value || null, tags: tags.value(), note: note.value.trim() };
       if (!next.note && !old?.note) delete next.note;
       let ok;
       if (old) {
@@ -644,6 +676,8 @@ function showSettings() {
       h('div', { class: 'field' }, h('span', {}, 'Save this page'),
         h('small', {}, 'Drag this button to your bookmarks bar. Click it on any page to save that page here.'),
         h('a', { class: 'bookmarklet', href: script, onclick: (e) => { e.preventDefault(); toast('Drag this button to your bookmarks bar instead of clicking it.'); } }, 'Save this page')),
+      h('div', { class: 'field' }, h('span', {}, 'Keyboard'),
+        h('small', {}, 'Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search.')),
       h('div', { class: 'field' }, h('span', {}, 'This device'),
         h('small', {}, `Connected to bookmarks.json in ${store.remote.name}.`),
         h('div', { class: 'actions' },

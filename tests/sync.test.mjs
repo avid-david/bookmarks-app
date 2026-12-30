@@ -21,6 +21,23 @@ test('reads the file, saves an edit with a readable message', async () => {
   assert.deepEqual(gh.messages, ['Add “b”']);
   assert.equal(s.status, 'saved');
 });
+test('asks for a title lookup only while one is missing, and takes the result', async () => {
+  const gh = new MockGitHub(seed('a')); const s = device(gh); await s.sync();
+  s.change('Add', add('b', { title: 'https://b.x', titlePending: true })); await s.sync();
+  assert.deepEqual(gh.messages, ['Add\n\nLook up titles']);
+  s.change('Tag', (d) => saveItem(d, 'bookmarks', { id: 'b', tags: ['t'] })); // tagged here while the lookup saves
+  const found = parseDoc(gh.text); found.bookmarks[1].title = 'Real'; delete found.bookmarks[1].titlePending; gh.text = serializeDoc(found);
+  await s.sync();
+  const b = parseDoc(gh.text).bookmarks[1];
+  assert.deepEqual([b.title, b.tags, 'titlePending' in b, gh.messages[1]], ['Real', ['t'], false, 'Tag']);
+});
+test('a title typed before the lookup finishes wins', async () => {
+  const gh = new MockGitHub(serializeDoc(add('b', { title: 'https://b.x', titlePending: true })(emptyDoc()))); const s = device(gh); await s.sync();
+  s.change('Edit', (d) => saveItem(d, 'bookmarks', { id: 'b', title: 'Mine', titlePending: undefined }));
+  const found = parseDoc(gh.text); found.bookmarks[0].title = 'Real'; delete found.bookmarks[0].titlePending; gh.text = serializeDoc(found);
+  await s.sync();
+  const b = parseDoc(gh.text).bookmarks[0]; assert.deepEqual([b.title, 'titlePending' in b], ['Mine', false]);
+});
 test('reads files over 1 MB', async () => {
   const gh = new MockGitHub(serializeDoc(add('a', { note: 'x'.repeat(1.2e6) })(emptyDoc()))); const s = device(gh);
   await s.sync(); assert.equal(s.doc.bookmarks[0].note.length, 1.2e6);
@@ -94,4 +111,19 @@ test('undo reverses the last change and keeps edits from elsewhere', async () =>
 test('works when browser storage is full', async () => {
   const gh = new MockGitHub(seed('a')); const s = device(gh, { getItem: () => null, setItem: () => { throw new Error('quota'); }, removeItem() {} });
   await s.sync(); s.change('Add', add('b')); await s.sync(); assert.equal(inFile(gh), 'ab');
+});
+test('redo brings an undone change back until a new change is made', async () => {
+  const gh = new MockGitHub(seed('a')); const s = device(gh); await s.sync();
+  s.change('Add', add('b')); s.undo(); assert.equal(s.doc.bookmarks.length, 1);
+  assert.equal(s.redo(), 'Add'); await s.sync(); assert.equal(inFile(gh), 'ab');
+  assert.equal(s.redo(), null);
+  s.undo(); s.change('Add', add('c')); assert.equal(s.redo(), null);
+  await s.sync(); assert.equal(inFile(gh), 'ac');
+});
+test('undoing an add still works after its title was looked up', async () => {
+  const gh = new MockGitHub(seed('a')); const s = device(gh); await s.sync();
+  s.change('Add', add('b', { title: 'https://b.x', titlePending: true })); await s.sync();
+  const found = parseDoc(gh.text); found.bookmarks[1].title = 'Real'; delete found.bookmarks[1].titlePending; gh.text = serializeDoc(found);
+  await s.sync(); assert.equal(s.doc.bookmarks[1].title, 'Real');
+  s.undo(); await s.sync(); assert.equal(inFile(gh), 'a');
 });
