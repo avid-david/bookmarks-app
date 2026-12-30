@@ -146,7 +146,8 @@ function shell() {
         search, h('label', { class: 'sort' }, h('span', {}, 'Sort by'), sort),
         h('button', { class: 'primary', id: 'add', onclick: () => editBookmark(null) }, 'Add bookmark')),
       h('div', { id: 'banner' }), h('div', { id: 'head' }),
-      h('ul', { id: 'list', onclick: listClick, ondragstart: dragStart, ondragend: () => endDrag() }),
+      h('ul', { id: 'list', onclick: listClick, onmousedown: (e) => { if (e.shiftKey) e.preventDefault(); }, // no text selection on Shift+click
+        ondragstart: dragStart, ondragend: () => endDrag() }),
       h('div', { id: 'more' }), h('div', { id: 'bulk' })));
   new IntersectionObserver((entries) => {
     if (entries[0].isIntersecting && shown < results.length) { const from = shown; shown += PAGE; $('#list').append(...results.slice(from, shown).map(row)); }
@@ -311,8 +312,12 @@ async function listClick(e) {
   const id = e.target.closest('.row')?.dataset.id;
   const b = id && byId(store.doc.bookmarks, id);
   if (!b) return;
-  if (e.target.matches('input[type=checkbox]')) {
-    const on = e.target.checked;
+  const box = e.target.matches('input[type=checkbox]');
+  // Ctrl or Shift works anywhere on the row, links included. A click on the space around the checkbox reaches the checkbox by itself.
+  if (box || ((e.ctrlKey || e.metaKey || e.shiftKey) && !e.target.closest('.check'))) {
+    if (!box) e.preventDefault();
+    const on = box ? e.target.checked : e.shiftKey || !selected.has(id);
+    e.target.closest('.row').querySelector('input').checked = on;
     const order = results.map((x) => x.id);
     const [from, to] = [order.indexOf(e.shiftKey && lastChecked ? lastChecked : id), order.indexOf(id)].sort((x, y) => x - y);
     for (const x of order.slice(Math.max(from, 0), to + 1)) if (on) selected.add(x); else selected.delete(x);
@@ -677,7 +682,7 @@ function showSettings() {
         h('small', {}, 'Drag this button to your bookmarks bar. Click it on any page to save that page here.'),
         h('a', { class: 'bookmarklet', href: script, onclick: (e) => { e.preventDefault(); toast('Drag this button to your bookmarks bar instead of clicking it.'); } }, 'Save this page')),
       h('div', { class: 'field' }, h('span', {}, 'Keyboard'),
-        h('small', {}, 'Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search.')),
+        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click selects a range, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search.')),
       h('div', { class: 'field' }, h('span', {}, 'This device'),
         h('small', {}, `Connected to bookmarks.json in ${store.remote.name}.`),
         h('div', { class: 'actions' },
