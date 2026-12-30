@@ -36,17 +36,17 @@ export function merge(base, local, remote) {
     ...mergeFields({ ...base }, { ...local }, { ...remote }),
     settings: mergeFields(base.settings, local.settings, remote.settings),
   };
-  for (const list of ['categories', 'folders', 'bookmarks']) doc[list] = mergeList(base[list], local[list], remote[list]);
+  for (const list of ['categories', 'bookmarks']) doc[list] = mergeList(base[list], local[list], remote[list]);
 
-  // Bring back a folder or category that one side removed while the other side put something in it.
-  const restore = (list, id) => {
-    if (id === null || byId(doc[list], id)) return;
-    const found = [local, remote, base].map((d) => byId(d[list], id)).find(Boolean);
+  // Bring back a category that one side removed while the other side put something in it.
+  const restore = (id) => {
+    if (id === null || byId(doc.categories, id)) return;
+    const found = [local, remote, base].map((d) => byId(d.categories, id)).find(Boolean);
     if (!found) return;
-    doc[list].push(found);
-    if (list === 'folders') restore('folders', found.parent);
+    doc.categories.push(found);
+    restore(found.parent);
   };
-  for (const x of doc.bookmarks) { restore('folders', x.folder); restore('categories', x.category); }
-  for (const f of [...doc.folders]) restore('folders', f.parent);
+  for (const b of doc.bookmarks) restore(b.category);
+  for (const c of [...doc.categories]) restore(c.parent);
   return normalize(doc);
 }

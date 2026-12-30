@@ -1,16 +1,16 @@
 // The bookmarks document: reading, writing, searching and editing it. Every edit returns a new document.
 
-export const VERSION = 1;
+export const VERSION = 2; // 2: categories can be nested, and replace folders
 export const COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'blue', 'violet', 'grey', 'white', 'gold', 'silver'];
 export const SORTS = {
   'added-desc': 'Date, newest first', 'added-asc': 'Date, oldest first',
   title: 'Title, A to Z', 'title-desc': 'Title, Z to A',
   site: 'Site, A to Z', 'site-desc': 'Site, Z to A',
 };
-const LISTS = ['categories', 'folders', 'bookmarks'];
+const LISTS = ['categories', 'bookmarks'];
 
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, '0')).join('');
-export const emptyDoc = () => ({ version: VERSION, settings: { sort: 'added-desc', theme: 'auto' }, categories: [], folders: [], bookmarks: [] });
+export const emptyDoc = () => ({ version: VERSION, settings: { sort: 'added-desc', theme: 'auto' }, categories: [], bookmarks: [] });
 export const cleanTags = (tags) => [...new Set((Array.isArray(tags) ? tags : []).map((t) => String(t).trim()).filter(Boolean))];
 
 // ---- file ----
@@ -34,22 +34,20 @@ export function normalize(raw) {
       return { ...x, id };
     });
   }
-  doc.categories = doc.categories.map((c) => ({ ...c, name: String(c.name || 'Untitled'), color: COLORS.includes(c.color) ? c.color : 'grey' }));
-  const folders = new Map(doc.folders.map((f) => [f.id, { ...f, name: String(f.name || 'Untitled'), parent: f.parent ?? null }]));
-  for (const f of folders.values()) {
-    if (f.parent !== null && !folders.has(f.parent)) f.parent = null;
-    const trail = new Set([f.id]);
-    for (let p = f; p.parent !== null; p = folders.get(p.parent)) {
-      if (trail.has(p.parent) || !folders.has(p.parent)) { p.parent = null; break; }
+  delete doc.folders; // from version 1
+  const categories = new Map(doc.categories.map((c) => [c.id, { ...c, name: String(c.name || 'Untitled'), color: COLORS.includes(c.color) ? c.color : 'grey', parent: c.parent ?? null }]));
+  for (const c of categories.values()) {
+    if (c.parent !== null && !categories.has(c.parent)) c.parent = null;
+    const trail = new Set([c.id]);
+    for (let p = c; p.parent !== null; p = categories.get(p.parent)) {
+      if (trail.has(p.parent) || !categories.has(p.parent)) { p.parent = null; break; }
       trail.add(p.parent);
     }
   }
-  doc.folders = [...folders.values()];
-  const categories = new Set(doc.categories.map((c) => c.id));
-  doc.bookmarks = doc.bookmarks.filter((b) => typeof b.url === 'string' && b.url.trim()).map((b) => ({
+  doc.categories = [...categories.values()];
+  doc.bookmarks = doc.bookmarks.filter((b) => typeof b.url === 'string' && b.url.trim()).map(({ folder, ...b }) => ({
     ...b,
     title: String(b.title || b.url),
-    folder: folders.has(b.folder) ? b.folder : null,
     category: categories.has(b.category) ? b.category : null,
     tags: cleanTags(b.tags),
     added: String(b.added ?? ''),
@@ -59,11 +57,11 @@ export function normalize(raw) {
 
 /** One record per line, so the file is easy to read and its history shows exactly what changed. */
 export function serializeDoc(doc) {
-  const { version, settings, categories, folders, bookmarks, ...rest } = doc;
+  const { version, settings, categories, bookmarks, ...rest } = doc;
   const list = (items) => (items.length ? `[\n${items.map((x) => `    ${JSON.stringify(x)}`).join(',\n')}\n  ]` : '[]');
   const parts = [['version', JSON.stringify(version)], ['settings', JSON.stringify(settings)],
     ...Object.entries(rest).map(([k, v]) => [k, JSON.stringify(v)]),
-    ['categories', list(categories)], ['folders', list(folders)], ['bookmarks', list(bookmarks)]];
+    ['categories', list(categories)], ['bookmarks', list(bookmarks)]];
   return `{\n${parts.map(([k, v]) => `  ${JSON.stringify(k)}: ${v}`).join(',\n')}\n}\n`;
 }
 
@@ -81,14 +79,14 @@ export const urlKey = (url) => {
 // ---- lookups ----
 
 export const byId = (list, id) => list.find((x) => x.id === id);
-export function folderPath(doc, id) {
+export function categoryPath(doc, id) {
   const names = [];
-  for (let f = byId(doc.folders, id); f; f = byId(doc.folders, f.parent)) names.unshift(f.name);
+  for (let c = byId(doc.categories, id); c; c = byId(doc.categories, c.parent)) names.unshift(c.name);
   return names;
 }
 export function descendants(doc, id) {
   const out = new Set([id]);
-  for (const x of out) for (const f of doc.folders) if (f.parent === x) out.add(f.id);
+  for (const x of out) for (const c of doc.categories) if (c.parent === x) out.add(c.id);
   return out;
 }
 
@@ -111,17 +109,15 @@ const ORDER = {
   'added-asc': (a, b) => (a.added < b.added ? -1 : a.added > b.added ? 1 : 0),
 };
 
-/** folder/category: undefined = any, null = none set. A folder includes its subfolders. */
-export function query(doc, { text = '', folder, category, tags = [], sort } = {}) {
+/** category: undefined = any, null = none set. A category includes its subcategories. */
+export function query(doc, { text = '', category, tags = [], sort } = {}) {
   const words = fold(text).split(/\s+/).filter(Boolean);
-  const inFolder = folder ? descendants(doc, folder) : null;
-  const folderText = new Map(words.length ? doc.folders.map((f) => [f.id, fold(folderPath(doc, f.id).join('\n'))]) : []);
-  const categoryText = new Map(doc.categories.map((c) => [c.id, fold(c.name)]));
+  const inside = category ? descendants(doc, category) : null;
+  const categoryText = new Map(words.length ? doc.categories.map((c) => [c.id, fold(categoryPath(doc, c.id).join('\n'))]) : []);
   return doc.bookmarks.filter((b) => {
-    if (inFolder ? !inFolder.has(b.folder) : folder === null && b.folder !== null) return false;
-    if (category !== undefined && b.category !== category) return false;
+    if (inside ? !inside.has(b.category) : category === null && b.category !== null) return false;
     if (!tags.every((t) => b.tags.includes(t))) return false;
-    return words.every((w) => bookmarkText(b).includes(w) || folderText.get(b.folder)?.includes(w) || categoryText.get(b.category)?.includes(w));
+    return words.every((w) => bookmarkText(b).includes(w) || categoryText.get(b.category)?.includes(w));
   }).sort(ORDER[sort ?? doc.settings.sort] ?? ORDER['added-desc']);
 }
 
@@ -134,37 +130,31 @@ export const saveItem = (doc, list, item) => ({
 });
 export const removeBookmarks = (doc, ids) => ({ ...doc, bookmarks: doc.bookmarks.filter((b) => !ids.includes(b.id)) });
 
-export function patchBookmarks(doc, ids, { folder, category, addTags = [], removeTags = [] }) {
+export function patchBookmarks(doc, ids, { category, addTags = [], removeTags = [] }) {
   return {
     ...doc,
     bookmarks: doc.bookmarks.map((b) => (!ids.includes(b.id) ? b : {
       ...b,
-      folder: folder === undefined ? b.folder : folder,
       category: category === undefined ? b.category : category,
       tags: cleanTags([...b.tags, ...addTags]).filter((t) => !removeTags.includes(t)),
     })),
   };
 }
 
-/** Bookmarks and subfolders move up to the parent. */
-export function removeFolder(doc, id) {
-  const parent = byId(doc.folders, id)?.parent ?? null;
+/** Bookmarks and subcategories move up to the parent. */
+export function removeCategory(doc, id) {
+  const parent = byId(doc.categories, id)?.parent ?? null;
   return {
     ...doc,
-    folders: doc.folders.filter((f) => f.id !== id).map((f) => (f.parent === id ? { ...f, parent } : f)),
-    bookmarks: doc.bookmarks.map((b) => (b.folder === id ? { ...b, folder: parent } : b)),
+    categories: doc.categories.filter((c) => c.id !== id).map((c) => (c.parent === id ? { ...c, parent } : c)),
+    bookmarks: doc.bookmarks.map((b) => (b.category === id ? { ...b, category: parent } : b)),
   };
 }
-/** The folder, everything below it, and every bookmark in any of them. */
-export function removeFolderWithContents(doc, id) {
+/** The category, everything below it, and every bookmark in any of them. */
+export function removeCategoryWithContents(doc, id) {
   const gone = descendants(doc, id);
-  return { ...doc, folders: doc.folders.filter((f) => !gone.has(f.id)), bookmarks: doc.bookmarks.filter((b) => !gone.has(b.folder)) };
+  return { ...doc, categories: doc.categories.filter((c) => !gone.has(c.id)), bookmarks: doc.bookmarks.filter((b) => !gone.has(b.category)) };
 }
-export const removeCategory = (doc, id) => ({
-  ...doc,
-  categories: doc.categories.filter((c) => c.id !== id),
-  bookmarks: doc.bookmarks.map((b) => (b.category === id ? { ...b, category: null } : b)),
-});
 /** A null name removes the tag everywhere. */
 export const renameTag = (doc, from, to) => ({
   ...doc,

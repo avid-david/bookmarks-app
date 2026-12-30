@@ -5,7 +5,7 @@ import { emptyDoc, parseDoc, serializeDoc, saveItem, removeBookmarks } from '../
 import { MockGitHub, TEST_KEY } from '../dev/mock-github.mjs';
 
 const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
-const bm = (id, extra) => ({ id, title: id, url: `https://${id}.x`, folder: null, category: null, tags: [], added: '', ...extra });
+const bm = (id, extra) => ({ id, title: id, url: `https://${id}.x`, category: null, tags: [], added: '', ...extra });
 const add = (id, extra) => (d) => saveItem(d, 'bookmarks', bm(id, extra));
 const seed = (...list) => serializeDoc(list.reduce((d, id) => add(id)(d), emptyDoc()));
 const device = (gh, storage = mem(), token = TEST_KEY) =>

@@ -78,13 +78,16 @@ input[type=checkbox] { width: 1.05rem; height: 1.05rem; margin: 0; accent-color:
 .nav:hover:not(:disabled) { background: color-mix(in srgb, var(--lift) 45%, transparent); }
 .nav[aria-current] { background: var(--lift); font-weight: 600; }
 .nav.over { background: var(--lift); box-shadow: inset 0 0 0 2px var(--act); }
-.bands .nav { padding-left: 0; border-radius: 0 6px 6px 0; }
-.bands .band { align-self: stretch; width: 14px; }
-.bands .nav:first-child .band { border-radius: 6px 6px 0 0; }
-.bands .nav:last-child .band { border-radius: 0 0 6px 6px; }
-#side ul ul { padding-left: .9rem; }
+.bands .nav { padding-left: .35rem; border-radius: 0 6px 6px 0; }
+.bands .band { align-self: stretch; width: 14px; margin-right: .25rem; }
+.bands .branch:first-child .band { border-radius: 6px 6px 0 0; }
+.bands .branch:last-child .band { border-radius: 0 0 6px 6px; }
 .branch { display: flex; align-items: center; }
-.branch .nav { padding-left: .35rem; }
+[data-depth="1"] .twist { margin-left: .9rem; }
+[data-depth="2"] .twist { margin-left: 1.8rem; }
+[data-depth="3"] .twist { margin-left: 2.7rem; }
+[data-depth="4"] .twist { margin-left: 3.6rem; }
+[data-depth="5"] .twist { margin-left: 4.5rem; }
 .twist { flex: none; width: 1.5rem; min-height: 2rem; padding: 0; border: 0; background: none; display: grid; place-items: center; }
 button.twist::before { content: ""; border: 5px solid transparent; border-left-color: var(--soft); border-right: 0; transition: rotate .12s; }
 button.twist[aria-expanded="true"]::before { rotate: 90deg; }

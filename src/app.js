@@ -1,13 +1,13 @@
 import {
-  COLORS, SORTS, newId, cleanTags, linkKind, site, urlKey, byId, folderPath, descendants, compareNames, query,
-  saveItem, removeBookmarks, patchBookmarks, removeFolder, removeFolderWithContents, removeCategory, renameTag,
+  COLORS, SORTS, newId, cleanTags, linkKind, site, urlKey, byId, categoryPath, descendants, compareNames, query,
+  saveItem, removeBookmarks, patchBookmarks, removeCategory, removeCategoryWithContents, renameTag,
 } from './model.js';
 import { GitHubFile, Store } from './sync.js';
 
 const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
 const API = LOCAL ? `${location.origin}/api` : 'https://api.github.com';
 const CONNECTION = 'bookmarks:connection';
-const OPEN_FOLDERS = 'bookmarks:open-folders';
+const OPEN = 'bookmarks:open-categories';
 const PAGE = 150;
 
 const $ = (sel) => document.querySelector(sel);
@@ -31,7 +31,7 @@ const count = (n, word = 'bookmark') => `${n.toLocaleString()} ${word}${n === 1 
 const quoted = (s) => `“${s.length > 60 ? `${s.slice(0, 57)}…` : s}”`;
 
 let store = null;
-let view = { text: '', folder: undefined, category: undefined, tags: [] };
+let view = { text: '', category: undefined, tags: [] };
 let results = [];
 let shown = PAGE;
 let selected = new Set();
@@ -41,7 +41,7 @@ let lastSync = 0;
 let typedLast = false; // whether typing a search came after the latest edit
 let titlesUntil = 0; // check for looked-up titles until this time
 let drag = null; // { ids, over, since, peeked } while bookmarks are being dragged
-const openFolders = new Set(readLocal(OPEN_FOLDERS, []));
+const opened = new Set(readLocal(OPEN, []));
 
 // ---- start ----
 
@@ -139,7 +139,7 @@ function shell() {
     Object.entries(SORTS).map(([v, name]) => h('option', { value: v }, name)));
   $('#app').replaceChildren(
     h('button', { class: 'scrim', 'aria-label': 'Close menu', onclick: () => document.body.classList.remove('drawer') }),
-    h('nav', { id: 'side', 'aria-label': 'Categories, folders and tags', ondragover: dragOver, ondragleave: dragLeave, ondrop: dropOn }),
+    h('nav', { id: 'side', 'aria-label': 'Categories and tags', ondragover: dragOver, ondragleave: dragLeave, ondrop: dropOn }),
     h('main', { id: 'main' },
       h('header', { class: 'top' },
         h('button', { class: 'menu', onclick: () => document.body.classList.add('drawer') }, 'Menu'),
@@ -167,13 +167,13 @@ function go(change) {
   viewChanged();
 }
 
-/** Show just this folder, category or tag. With Shift, narrow what is already showing. Choosing the same one again takes it off. */
+/** Show just this category or tag. With Shift, narrow what is already showing. Choosing the same one again takes it off. */
 function choose(e, key, value) {
   const tag = key === 'tags';
   const on = tag ? view.tags.includes(value) : view[key] === value;
   if (e.shiftKey) { go({ [key]: tag ? (on ? view.tags.filter((t) => t !== value) : [...view.tags, value]) : on ? undefined : value }); return; }
-  const filters = view.tags.length + (view.folder !== undefined) + (view.category !== undefined);
-  go({ folder: undefined, category: undefined, tags: [], ...(!(on && filters === 1) && { [key]: tag ? [value] : value }) });
+  const filters = view.tags.length + (view.category !== undefined);
+  go({ category: undefined, tags: [], ...(!(on && filters === 1) && { [key]: tag ? [value] : value }) });
 }
 
 /** Typing in the search box leaves the sidebar as it is, which keeps it quick on a phone. */
@@ -181,7 +181,6 @@ function render(side = true) {
   if (!store || !$('#main') || drag) return; // endDrag() catches up; redrawing the row being dragged would lose the drag
   const { doc } = store;
   // Things may have been removed here or on another device.
-  if (view.folder && !byId(doc.folders, view.folder)) view.folder = undefined;
   if (view.category && !byId(doc.categories, view.category)) view.category = undefined;
   view.tags = view.tags.filter((t) => doc.bookmarks.some((b) => b.tags.includes(t)));
   const alive = new Set(doc.bookmarks.map((b) => b.id));
@@ -216,49 +215,42 @@ function banner() {
 
 // ---- sidebar ----
 
-function navItem({ key, label, n, active, color, onclick }) {
-  return h('button', { class: 'nav', data: { key, ...(color && { color }) }, 'aria-current': active && 'true', onclick },
-    color && h('i', { class: 'band' }), h('span', { class: 'label' }, label), h('span', { class: 'n' }, n?.toLocaleString() ?? ''));
+function navItem({ key, label, n, active, onclick }) {
+  return h('button', { class: 'nav', data: { key }, 'aria-current': active && 'true', onclick },
+    h('span', { class: 'label' }, label), h('span', { class: 'n' }, n?.toLocaleString() ?? ''));
 }
 
 function sidebar(doc) {
   const tally = (get) => { const m = new Map(); for (const b of doc.bookmarks) for (const k of get(b)) m.set(k, (m.get(k) ?? 0) + 1); return m; };
   const perCategory = tally((b) => [b.category]);
-  const perFolder = tally((b) => [b.folder]);
   const tags = [...tally((b) => b.tags)].sort((a, b) => b[1] - a[1] || compareNames(a[0], b[0]));
   const status = { syncing: 'Syncing…', saved: 'Up to date', offline: 'Offline', error: 'Needs attention' }[store.status];
-  const any = view.folder === undefined && view.category === undefined && !view.tags.length;
   const section = (title, add) => h('div', { class: 'section' }, h('h2', {}, title),
-    add && h('button', { class: 'quiet', data: { key: `new-${title}` }, 'aria-label': `New ${title === 'Folders' ? 'folder' : 'category'}`, disabled: !store.canEdit, onclick: add }, 'New'));
+    add && h('button', { class: 'quiet', data: { key: `new-${title}` }, 'aria-label': 'New category', disabled: !store.canEdit, onclick: add }, 'New'));
 
-  const children = Map.groupBy([...doc.folders].sort((a, b) => compareNames(a.name, b.name)), (f) => f.parent);
-  const total = (id) => [...descendants(doc, id)].reduce((sum, x) => sum + (perFolder.get(x) ?? 0), 0);
-  const current = view.folder ? new Set(ancestors(doc, view.folder)) : new Set();
-  const tree = (parent) => h('ul', {}, (children.get(parent) ?? []).map((f) => {
-    const kids = children.has(f.id);
-    const open = openFolders.has(f.id) || current.has(f.id);
-    return h('li', {}, h('div', { class: 'branch' },
-      kids ? h('button', {
-        class: 'twist', data: { key: `twist-${f.id}` }, 'aria-expanded': String(open), 'aria-label': `Subfolders of ${f.name}`,
-        onclick: () => { if (open) openFolders.delete(f.id); else openFolders.add(f.id); if (open && current.has(f.id)) view.folder = f.id; writeLocal(OPEN_FOLDERS, [...openFolders]); viewChanged(); },
-      }) : h('span', { class: 'twist' }),
-      navItem({ key: `f-${f.id}`, label: f.name, n: total(f.id), active: view.folder === f.id, onclick: (e) => choose(e, 'folder', f.id) })),
-    kids && open && tree(f.id));
-  }));
+  // Top-level categories keep their own order; subcategories are listed by name.
+  const children = Map.groupBy(doc.categories, (c) => c.parent);
+  const nested = children.size > 1;
+  const total = (id) => [...descendants(doc, id)].reduce((sum, x) => sum + (perCategory.get(x) ?? 0), 0);
+  const current = view.category ? new Set(ancestors(doc, view.category)) : new Set();
+  const branch = (depth, color, twist, item) => h('div', { class: 'branch', data: { depth: Math.min(depth, 5), color } }, h('i', { class: 'band' }), nested && (twist || h('span', { class: 'twist' })), item);
+  const tree = (list, depth) => list.map((c) => {
+    const kids = children.get(c.id);
+    const open = opened.has(c.id) || current.has(c.id);
+    return [branch(depth, c.color, kids && h('button', {
+      class: 'twist', data: { key: `twist-${c.id}` }, 'aria-expanded': String(open), 'aria-label': `Subcategories of ${c.name}`,
+      onclick: () => { if (open) opened.delete(c.id); else opened.add(c.id); if (open && current.has(c.id)) view.category = c.id; writeLocal(OPEN, [...opened]); viewChanged(); },
+    }), navItem({ key: `c-${c.id}`, label: c.name, n: total(c.id), active: view.category === c.id, onclick: (e) => choose(e, 'category', c.id) })),
+    kids && open && tree([...kids].sort((a, b) => compareNames(a.name, b.name)), depth + 1)];
+  });
 
-  const loose = perFolder.get(null) ?? 0;
-  const bare = perCategory.get(null) ?? 0;
   return [
     h('div', { class: 'brand' }, h('h1', {}, 'Bookmarks'),
       h('button', { class: 'quiet status', data: { key: 'status', state: store.status }, title: 'Check for changes now', onclick: () => store.sync() }, status)),
-    navItem({ key: 'all', label: 'All bookmarks', n: doc.bookmarks.length, active: any, onclick: () => go({ folder: undefined, category: undefined, tags: [] }) }),
+    navItem({ key: 'all', label: 'All bookmarks', n: doc.bookmarks.length, active: view.category === undefined && !view.tags.length, onclick: () => go({ category: undefined, tags: [] }) }),
     section('Categories', () => editCategory(null)),
-    h('div', { class: 'bands' },
-      doc.categories.map((c) => navItem({ key: `c-${c.id}`, label: c.name, n: perCategory.get(c.id) ?? 0, color: c.color, active: view.category === c.id, onclick: (e) => choose(e, 'category', c.id) })),
-      navItem({ key: 'c-none', label: 'No category', n: bare, color: 'none', active: view.category === null, onclick: (e) => choose(e, 'category', null) })),
-    section('Folders', () => editFolder(null)),
-    tree(null),
-    h('div', { class: 'branch' }, h('span', { class: 'twist' }), navItem({ key: 'f-none', label: 'No folder', n: loose, active: view.folder === null, onclick: (e) => choose(e, 'folder', null) })),
+    h('div', { class: 'bands' }, tree(children.get(null) ?? [], 0),
+      branch(0, 'none', null, navItem({ key: 'c-none', label: 'No category', n: perCategory.get(null) ?? 0, active: view.category === null, onclick: (e) => choose(e, 'category', null) }))),
     tags.length > 0 && section('Tags'),
     h('div', { class: 'tags' },
       tags.slice(0, allTags ? undefined : 30).map(([t, n]) => h('button', {
@@ -272,7 +264,7 @@ function sidebar(doc) {
 
 function ancestors(doc, id) {
   const out = [];
-  for (let f = byId(doc.folders, byId(doc.folders, id)?.parent); f; f = byId(doc.folders, f.parent)) out.push(f.id);
+  for (let c = byId(doc.categories, byId(doc.categories, id)?.parent); c; c = byId(doc.categories, c.parent)) out.push(c.id);
   return out;
 }
 
@@ -282,16 +274,14 @@ function heading(doc) {
   const chips = [];
   const chip = (label, clear, color) => chips.push(h('button', { class: 'chip', 'aria-label': `Remove filter ${label}`, data: { key: `chip-${label}`, ...(color && { color }) }, onclick: () => go(clear) },
     color && h('i', { class: 'band' }), label, h('span', { 'aria-hidden': 'true' }, '×')));
-  if (view.folder !== undefined) chip(view.folder ? folderPath(doc, view.folder).join(' › ') : 'No folder', { folder: undefined });
-  if (view.category !== undefined) { const c = byId(doc.categories, view.category); chip(c?.name ?? 'No category', { category: undefined }, c?.color ?? 'none'); }
+  if (view.category !== undefined) { const c = byId(doc.categories, view.category); chip(c ? categoryPath(doc, c.id).join(' › ') : 'No category', { category: undefined }, c?.color ?? 'none'); }
   for (const t of view.tags) chip(t, { tags: view.tags.filter((x) => x !== t) });
 
   const tool = (label, onclick) => h('button', { class: 'quiet', disabled: !store.canEdit, onclick }, label);
   return [
     h('div', { class: 'chips' }, chips.length ? chips : h('h2', {}, 'All bookmarks'), h('span', { class: 'total', 'aria-live': 'polite' }, count(results.length))),
     h('div', { class: 'tools' },
-      view.folder && [tool('New subfolder', () => editFolder(null, view.folder)), tool('Edit folder', () => editFolder(view.folder))],
-      view.category && tool('Edit category', () => editCategory(view.category)),
+      view.category && [tool('New subcategory', () => editCategory(null, view.category)), tool('Edit category', () => editCategory(view.category))],
       view.tags.length === 1 && tool('Edit tag', () => editTag(view.tags[0]))),
   ];
 }
@@ -299,11 +289,11 @@ function heading(doc) {
 function row(b) {
   const { doc } = store;
   const c = byId(doc.categories, b.category);
-  const path = folderPath(doc, b.folder);
+  const path = categoryPath(doc, b.category);
   const opens = linkKind(b.url) === 'open';
   const date = b.added && !Number.isNaN(Date.parse(b.added)) ? new Date(b.added) : null;
   return h('li', { class: 'row', draggable: store.canEdit && 'true', data: { id: b.id, color: c?.color ?? 'none' } },
-    h('i', { class: 'band', title: c?.name ?? 'No category' }),
+    h('i', { class: 'band', title: path.join(' › ') || 'No category' }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: selected.has(b.id), 'aria-label': `Select ${b.title}` })),
     h('div', { class: 'text' },
       opens ? h('a', { class: 'title', href: b.url, target: '_blank', rel: 'noopener noreferrer', title: b.url }, b.title)
@@ -311,7 +301,7 @@ function row(b) {
       h('div', { class: 'meta' },
         !opens && h('button', { class: 'copy', data: { act: 'copy' }, title: 'Web pages cannot open this kind of address' }, 'Copy address'),
         h('span', { class: 'site' }, site(b.url)),
-        path.length > 0 && h('button', { class: 'in', data: { act: 'folder', folder: b.folder }, title: path.join(' › ') }, path.at(-1)),
+        path.length > 0 && h('button', { class: 'in', data: { act: 'category', category: b.category }, title: path.join(' › ') }, path.at(-1)),
         b.tags.map((t) => h('button', { class: 'tag', data: { act: 'tag', tag: t } }, t)))),
     date && h('time', { datetime: b.added }, date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })),
     h('button', { class: 'quiet edit', data: { act: 'edit', key: `edit-${b.id}` }, 'aria-label': `Edit ${b.title}`, disabled: !store.canEdit }, 'Edit'));
@@ -336,10 +326,10 @@ async function listClick(e) {
   }
   const button = e.target.closest('[data-act]');
   if (!button) return;
-  const { act, tag, folder } = button.dataset;
+  const { act, tag, category } = button.dataset;
   if (act === 'edit') editBookmark(id);
   if (act === 'tag' && !view.tags.includes(tag)) choose(e, 'tags', tag);
-  if (act === 'folder' && view.folder !== folder) choose(e, 'folder', folder);
+  if (act === 'category' && view.category !== category) choose(e, 'category', category);
   if (act === 'copy') {
     try { await navigator.clipboard.writeText(b.url); toast('Address copied. Paste it into the address bar.'); } catch { toast('Could not copy. Open Edit to see the address.'); }
   }
@@ -369,11 +359,11 @@ function dragStart(e) {
   });
 }
 
-/** The folder or category under the pointer. */
+/** The category under the pointer. */
 function dropTarget(e) {
-  const nav = e.target.closest('.branch')?.querySelector('.nav') ?? e.target.closest('.nav');
-  const [, type, id] = nav?.dataset.key.match(/^([fc])-(.+)$/) ?? [];
-  return type && { key: nav.dataset.key, field: type === 'f' ? 'folder' : 'category', id: id === 'none' ? null : id };
+  const nav = e.target.closest('.branch')?.querySelector('.nav');
+  const [, id] = nav?.dataset.key.match(/^c-(.+)$/) ?? [];
+  return id && { key: nav.dataset.key, id: id === 'none' ? null : id };
 }
 function markOver(key) {
   drag.over = key;
@@ -386,10 +376,10 @@ function dragOver(e) {
   e.preventDefault();
   e.dataTransfer.dropEffect = 'move';
   if (drag.over !== target.key) { markOver(target.key); drag.since = Date.now(); return; }
-  // Resting on a closed folder opens it. The browser repeats this event while the pointer is still.
+  // Resting on a closed category opens it. The browser repeats this event while the pointer is still.
   const { doc } = store;
-  if (target.field === 'folder' && target.id && Date.now() - drag.since > 600 && !openFolders.has(target.id) && doc.folders.some((f) => f.parent === target.id)) {
-    openFolders.add(target.id); drag.peeked.add(target.id);
+  if (target.id && Date.now() - drag.since > 600 && !opened.has(target.id) && doc.categories.some((c) => c.parent === target.id)) {
+    opened.add(target.id); drag.peeked.add(target.id);
     $('#side').replaceChildren(...sidebar(doc));
     markOver(target.key);
   }
@@ -400,23 +390,23 @@ function dropOn(e) {
   const target = drag && dropTarget(e);
   if (!target) return;
   e.preventDefault();
-  const { field: key, id } = target;
+  const { id } = target;
   const { doc } = store;
   const dragged = drag.ids.map((x) => byId(doc.bookmarks, x)).filter(Boolean);
-  const moving = dragged.filter((b) => b[key] !== id);
-  endDrag(key === 'folder' && id ? ancestors(doc, id) : []);
-  const place = quoted(id ? byId(doc[key === 'folder' ? 'folders' : 'categories'], id)?.name ?? '' : `No ${key}`);
+  const moving = dragged.filter((b) => b.category !== id);
+  endDrag(id ? ancestors(doc, id) : []);
+  const place = quoted(byId(doc.categories, id)?.name ?? 'No category');
   if (!moving.length) { toast(`Already in ${place}.`); return; }
   selected.clear();
-  change(`Move ${moving.length === 1 ? quoted(moving[0].title) : count(moving.length)} to ${place}`, (d) => patchBookmarks(d, moving.map((b) => b.id), { [key]: id }));
+  change(`Move ${moving.length === 1 ? quoted(moving[0].title) : count(moving.length)} to ${place}`, (d) => patchBookmarks(d, moving.map((b) => b.id), { category: id }));
 }
 
-/** Folders that opened on the way close again, except the ones leading to where the bookmarks went. */
+/** Categories that opened on the way close again, except the ones leading to where the bookmarks went. */
 function endDrag(keep = []) {
   if (!drag) return;
-  for (const id of drag.peeked) if (!keep.includes(id)) openFolders.delete(id);
+  for (const id of drag.peeked) if (!keep.includes(id)) opened.delete(id);
   drag = null;
-  writeLocal(OPEN_FOLDERS, [...openFolders]);
+  writeLocal(OPEN, [...opened]);
   document.body.classList.remove('drawer');
   render();
 }
@@ -424,11 +414,11 @@ function endDrag(keep = []) {
 function empty(doc) {
   if (results.length) return [];
   if (!store.loaded) return store.error ? [] : [h('p', { class: 'empty' }, 'Loading your bookmarks…')];
-  const filtered = view.text || view.folder !== undefined || view.category !== undefined || view.tags.length;
+  const filtered = view.text || view.category !== undefined || view.tags.length;
   if (!doc.bookmarks.length) return [h('p', { class: 'empty' }, 'No bookmarks yet. Add one, or put “Save this page” from Settings in your browser bar.')];
   if (!filtered) return [];
   return [h('div', { class: 'empty' }, h('p', {}, view.text ? `Nothing matches ${quoted(view.text)} here.` : 'Nothing here yet.'),
-    h('button', { onclick: () => { $('#search').value = ''; go({ text: '', folder: undefined, category: undefined, tags: [] }); } }, 'Show all bookmarks'))];
+    h('button', { onclick: () => { $('#search').value = ''; go({ text: '', category: undefined, tags: [] }); } }, 'Show all bookmarks'))];
 }
 
 function bulkBar() {
@@ -495,24 +485,18 @@ function dialog({ title, body, save = 'Save', onsave, remove, onremove, removeAl
   return el;
 }
 
-function folderSelect(value, { exclude = new Set(), first = [['', 'No folder']] } = {}) {
-  const { folders } = store.doc;
-  const children = Map.groupBy([...folders].sort((a, b) => compareNames(a.name, b.name)), (f) => f.parent);
+function categorySelect(value, { exclude = new Set(), first = [['', 'No category']] } = {}) {
+  const children = Map.groupBy(store.doc.categories, (c) => c.parent);
   const options = first.map(([v, name]) => h('option', { value: v }, name));
-  const add = (parent, depth) => {
-    for (const f of children.get(parent) ?? []) {
-      if (exclude.has(f.id)) continue;
-      options.push(h('option', { value: f.id }, `${'\u2003'.repeat(depth)}${f.name}`));
-      add(f.id, depth + 1);
+  const add = (list, depth) => {
+    for (const c of list) {
+      if (exclude.has(c.id)) continue;
+      options.push(h('option', { value: c.id }, `${'\u2003'.repeat(depth)}${c.name}`));
+      add([...(children.get(c.id) ?? [])].sort((a, b) => compareNames(a.name, b.name)), depth + 1);
     }
   };
-  add(null, 0);
+  add(children.get(null) ?? [], 0);
   const el = h('select', {}, options);
-  el.value = value ?? '';
-  return el;
-}
-function categorySelect(value, first = [['', 'No category']]) {
-  const el = h('select', {}, [...first, ...store.doc.categories.map((c) => [c.id, c.name])].map(([v, name]) => h('option', { value: v }, name)));
   el.value = value ?? '';
   return el;
 }
@@ -543,24 +527,23 @@ function tagInput(tags = [], from = store.doc.bookmarks) {
 function editBookmark(id, preset = {}, done) {
   const old = id ? byId(store.doc.bookmarks, id) : null;
   if (id && !old) return;
-  const from = old ?? { title: '', url: '', folder: view.folder ?? null, category: view.category ?? null, tags: view.tags, note: '', ...preset };
+  const from = old ?? { title: '', url: '', category: view.category ?? null, tags: view.tags, note: '', ...preset };
   const url = h('input', { type: 'text', inputmode: 'url', value: from.url, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
   const title = h('input', { value: from.titlePending ? '' : from.title, autocomplete: 'off', placeholder: 'Leave empty to use the page’s title' });
-  const folder = folderSelect(from.folder);
   const category = categorySelect(from.category);
   const tags = tagInput(from.tags);
   const note = h('textarea', { rows: 2, value: from.note ?? '' });
   const hint = h('small', { role: 'status' });
   const address = () => { const v = url.value.trim(); return !v || /^[a-z][a-z0-9+.-]*:/i.test(v) && !/^[^/:]+\.[^/:]+:\d/.test(v) ? v : `https://${v}`; };
   const twin = () => { const k = urlKey(address()); return k && store.doc.bookmarks.find((b) => b.id !== id && urlKey(b.url) === k); };
-  const check = () => { const t = address() && twin(); hint.textContent = t ? `Already saved as ${quoted(t.title)}${t.folder ? ` in ${folderPath(store.doc, t.folder).join(' › ')}` : ''}.` : ''; };
+  const check = () => { const t = address() && twin(); hint.textContent = t ? `Already saved as ${quoted(t.title)}${t.category ? ` in ${categoryPath(store.doc, t.category).join(' › ')}` : ''}.` : ''; };
   url.addEventListener('input', check); check();
 
   const el = dialog({
     title: old ? 'Edit bookmark' : 'Add bookmark',
     save: old ? 'Save changes' : 'Add bookmark',
     body: [h('label', { class: 'field' }, h('span', {}, 'Address'), url, hint), field('Title', title),
-      h('div', { class: 'pair' }, field('Folder', folder), field('Category', category)),
+      field('Category', category),
       h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Tags'), tags.input), tags.box), field('Note', note)],
     onsave: () => {
       const v = address();
@@ -569,7 +552,7 @@ function editBookmark(id, preset = {}, done) {
       // Without a title the address stands in until the data repo has looked up the real one.
       const titlePending = !title.value.trim() && /^https?:/i.test(v) ? true : undefined;
       if (titlePending) titlesUntil = Date.now() + 5 * 60_000;
-      const next = { title: title.value.trim() || v, titlePending, url: v, folder: folder.value || null, category: category.value || null, tags: tags.value(), note: note.value.trim() };
+      const next = { title: title.value.trim() || v, titlePending, url: v, category: category.value || null, tags: tags.value(), note: note.value.trim() };
       if (!next.note && !old?.note) delete next.note;
       let ok;
       if (old) {
@@ -593,20 +576,19 @@ function editBookmark(id, preset = {}, done) {
 
 function editMany(ids) {
   const keep = ['keep', 'Leave as it is'];
-  const folder = folderSelect('keep', { first: [keep, ['', 'No folder']] });
-  const category = categorySelect('keep', [keep, ['', 'No category']]);
+  const category = categorySelect('keep', { first: [keep, ['', 'No category']] });
   const add = tagInput();
   const drop = tagInput([], store.doc.bookmarks.filter((b) => ids.includes(b.id)));
   dialog({
     title: `Edit ${count(ids.length)}`,
     save: 'Save changes',
-    body: [h('div', { class: 'pair' }, field('Folder', folder), field('Category', category)),
+    body: [field('Category', category),
       h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Add tags'), add.input), add.box),
       h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Remove tags'), drop.input), drop.box)],
     onsave: () => {
       const pick = (el) => (el.value === 'keep' ? undefined : el.value || null);
-      const patch = { folder: pick(folder), category: pick(category), addTags: add.value(), removeTags: drop.value() };
-      if (patch.folder === undefined && patch.category === undefined && !patch.addTags.length && !patch.removeTags.length) return 'Choose something to change.';
+      const patch = { category: pick(category), addTags: add.value(), removeTags: drop.value() };
+      if (patch.category === undefined && !patch.addTags.length && !patch.removeTags.length) return 'Choose something to change.';
       selected.clear();
       change(`Edit ${count(ids.length)}`, (d) => patchBookmarks(d, ids, patch));
       return undefined;
@@ -614,53 +596,34 @@ function editMany(ids) {
   });
 }
 
-function editFolder(id, parent = null) {
-  const old = id ? byId(store.doc.folders, id) : null;
-  const name = h('input', { value: old?.name ?? '', autocomplete: 'off' });
-  const below = old ? descendants(store.doc, id) : new Set();
-  const inIt = store.doc.bookmarks.filter((b) => below.has(b.folder)).length;
-  const leave = () => { if (view.folder === undefined && old.parent) go({ folder: old.parent }); };
-  const contents = [inIt > 0 && count(inIt), below.size > 1 && count(below.size - 1, 'subfolder')].filter(Boolean).join(' and ');
-  const inside = folderSelect(old ? old.parent : parent, { first: [['', 'Top level']], exclude: below });
-  dialog({
-    title: old ? 'Edit folder' : 'New folder',
-    save: old ? 'Save changes' : 'Create folder',
-    body: [field('Name', name), field('Inside', inside)],
-    onsave: () => {
-      const n = name.value.trim();
-      if (!n) return 'Give the folder a name.';
-      const item = { id: id ?? newId(), name: n, parent: inside.value || null };
-      if (item.parent) { openFolders.add(item.parent); writeLocal(OPEN_FOLDERS, [...openFolders]); }
-      change(old ? `Edit folder ${quoted(n)}` : `Create folder ${quoted(n)}`, (d) => saveItem(d, 'folders', item));
-      return undefined;
-    },
-    remove: old && (contents ? 'Delete folder, keep contents' : 'Delete folder'),
-    onremove: () => { if (change(`Delete folder ${quoted(old.name)}${contents && ', keep its contents'}`, (d) => removeFolder(d, id))) leave(); },
-    removeAll: contents && `Delete folder with ${contents}`,
-    onremoveAll: () => { if (change(`Delete folder ${quoted(old.name)} with ${contents}`, (d) => removeFolderWithContents(d, id))) leave(); },
-  });
-  name.focus();
-}
-
-function editCategory(id) {
+function editCategory(id, parent = null) {
   const old = id ? byId(store.doc.categories, id) : null;
+  const below = old ? descendants(store.doc, id) : new Set();
+  const inIt = store.doc.bookmarks.filter((b) => below.has(b.category)).length;
+  const contents = [inIt > 0 && count(inIt), below.size > 1 && (below.size === 2 ? '1 subcategory' : `${below.size - 1} subcategories`)].filter(Boolean).join(' and ');
   const used = new Set(store.doc.categories.map((c) => c.color));
-  const chosen = old?.color ?? COLORS.find((c) => !used.has(c)) ?? 'grey';
+  const chosen = old?.color ?? byId(store.doc.categories, parent)?.color ?? COLORS.find((c) => !used.has(c)) ?? 'grey';
   const name = h('input', { value: old?.name ?? '', autocomplete: 'off' });
+  const inside = categorySelect(old ? old.parent : parent, { first: [['', 'Top level']], exclude: below });
   const swatches = h('fieldset', { class: 'swatches' }, h('legend', {}, 'Colour'),
     COLORS.map((c) => h('label', { data: { color: c }, title: c }, h('input', { type: 'radio', name: 'color', value: c, checked: c === chosen, 'aria-label': c }), h('i', { class: 'band' }))));
+  const leave = () => { if (view.category === undefined && old.parent) go({ category: old.parent }); };
   dialog({
-    title: old ? 'Edit category' : 'New category',
+    title: old ? 'Edit category' : parent ? 'New subcategory' : 'New category',
     save: old ? 'Save changes' : 'Create category',
-    body: [field('Name', name), swatches],
+    body: [field('Name', name), field('Inside', inside), swatches],
     onsave: () => {
       const n = name.value.trim();
       if (!n) return 'Give the category a name.';
-      change(old ? `Edit category ${quoted(n)}` : `Create category ${quoted(n)}`, (d) => saveItem(d, 'categories', { id: id ?? newId(), name: n, color: swatches.querySelector(':checked').value }));
+      const item = { id: id ?? newId(), name: n, color: swatches.querySelector(':checked').value, parent: inside.value || null };
+      if (item.parent) { opened.add(item.parent); writeLocal(OPEN, [...opened]); }
+      change(old ? `Edit category ${quoted(n)}` : `Create category ${quoted(n)}`, (d) => saveItem(d, 'categories', item));
       return undefined;
     },
-    remove: old && 'Delete category',
-    onremove: () => change(`Delete category ${quoted(old.name)}, keep its bookmarks`, (d) => removeCategory(d, id)),
+    remove: old && (contents ? 'Delete category, keep contents' : 'Delete category'),
+    onremove: () => { if (change(`Delete category ${quoted(old.name)}${contents && ', keep its contents'}`, (d) => removeCategory(d, id))) leave(); },
+    removeAll: contents && `Delete category with ${contents}`,
+    onremoveAll: () => { if (change(`Delete category ${quoted(old.name)} with ${contents}`, (d) => removeCategoryWithContents(d, id))) leave(); },
   });
   name.focus();
 }
@@ -697,7 +660,7 @@ function showSettings() {
         h('small', {}, 'Drag this button to your bookmarks bar. Click it on any page to save that page here.'),
         h('a', { class: 'bookmarklet', href: script, onclick: (e) => { e.preventDefault(); toast('Drag this button to your bookmarks bar instead of clicking it.'); } }, 'Save this page')),
       h('div', { class: 'field' }, h('span', {}, 'Keyboard'),
-        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click selects a range, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search. In the sidebar, Shift+click a folder, category or tag to combine it with what is showing.')),
+        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click selects a range, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search. In the sidebar, Shift+click a category or tag to combine it with what is showing.')),
       h('div', { class: 'field' }, h('span', {}, 'This device'),
         h('small', {}, `Connected to bookmarks.json in ${store.remote.name}.`),
         h('div', { class: 'actions' },
