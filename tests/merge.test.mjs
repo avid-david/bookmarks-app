@@ -9,16 +9,16 @@ const base = parseDoc(JSON.stringify({
   bookmarks: ['a', 'b', 'c'].map((id) => ({ id, title: id, url: `https://${id}.x`, category: null, tags: ['t'], added: '' })),
 }));
 const get = (d, id) => d.bookmarks.find((b) => b.id === id);
-const add = (d, id) => saveItem(d, 'bookmarks', { id, title: id, url: `https://${id}.x`, category: null, tags: [], added: '' });
+const add = (d, id) => saveItem(d, 'bookmarks', { id, title: id, url: `https://${id}.x`, categories: [], tags: [], added: '' });
 
 test('adds from both sides survive', () => {
   assert.deepEqual(merge(base, add(base, 'l'), add(base, 'r')).bookmarks.map((b) => b.id).sort(), ['a', 'b', 'c', 'l', 'r']);
 });
 test('different fields of one bookmark both survive; same field prefers local', () => {
   const l = saveItem(base, 'bookmarks', { id: 'a', title: 'local' });
-  const r = saveItem(base, 'bookmarks', { id: 'a', title: 'remote', category: 'f1' });
+  const r = saveItem(base, 'bookmarks', { id: 'a', title: 'remote', categories: ['f1'] });
   const m = get(merge(base, l, r), 'a');
-  assert.equal(m.title, 'local'); assert.equal(m.category, 'f1');
+  assert.equal(m.title, 'local'); assert.deepEqual(m.categories, ['f1']);
 });
 test('tags merge as a set', () => {
   const l = patchBookmarks(base, ['a'], { addTags: ['l'], removeTags: ['t'] });
@@ -39,7 +39,7 @@ test('settings merge per key', () => {
 });
 test('moving into a category the other device removed keeps the category', () => {
   const m = merge(base, patchBookmarks(base, ['a'], { category: 'f1' }), removeCategory(base, 'f1'));
-  assert.equal(get(m, 'a').category, 'f1');
+  assert.deepEqual(get(m, 'a').categories, ['f1']);
   assert.ok(m.categories.some((f) => f.id === 'f1'));
 });
 test('two devices nesting categories in each other cannot make a loop', () => {
@@ -49,5 +49,10 @@ test('two devices nesting categories in each other cannot make a loop', () => {
 test('works as undo: reverses one change and keeps later ones', () => {
   const after = removeBookmarks(base, ['a']);
   const later = add(after, 'z');
-  assert.deepEqual(merge(after, base, later).bookmarks.map((b) => b.id).sort(), ['a', 'b', 'c', 'z']);
+  assert.deepEqual(merge(after, base, later).bookmarks.map((b) => b.id), ['a', 'b', 'c', 'z']);
+});
+test('adding to different categories on two devices keeps both', () => {
+  const m = merge(base, patchBookmarks(base, ['a'], { alsoIn: 'f1' }), patchBookmarks(base, ['a'], { alsoIn: 'f2' }));
+  assert.deepEqual(get(m, 'a').categories.sort(), ['f1', 'f2']);
+  assert.deepEqual(m.categories.map((c) => c.name), ['F1', 'F2']);
 });

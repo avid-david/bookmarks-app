@@ -1,8 +1,9 @@
 // The bookmarks document: reading, writing, searching and editing it. Every edit returns a new document.
 
-export const VERSION = 2; // 2: categories can be nested, and replace folders
+export const VERSION = 3; // 2: nested categories replace folders. 3: a bookmark can be in several, and the file keeps Brave's order
 export const COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'blue', 'violet', 'grey', 'white', 'gold', 'silver'];
 export const SORTS = {
+  brave: 'Brave order',
   'added-desc': 'Date, newest first', 'added-asc': 'Date, oldest first',
   title: 'Title, A to Z', 'title-desc': 'Title, Z to A',
   site: 'Site, A to Z', 'site-desc': 'Site, Z to A',
@@ -10,7 +11,7 @@ export const SORTS = {
 const LISTS = ['categories', 'bookmarks'];
 
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, '0')).join('');
-export const emptyDoc = () => ({ version: VERSION, settings: { sort: 'added-desc', theme: 'auto' }, categories: [], bookmarks: [] });
+export const emptyDoc = () => ({ version: VERSION, settings: { sort: 'brave', theme: 'auto' }, categories: [], bookmarks: [] });
 export const cleanTags = (tags) => [...new Set((Array.isArray(tags) ? tags : []).map((t) => String(t).trim()).filter(Boolean))];
 
 // ---- file ----
@@ -35,6 +36,7 @@ export function normalize(raw) {
     });
   }
   delete doc.folders; // from version 1
+  if ((raw.version ?? VERSION) < 3) doc.settings.sort = 'brave';
   const categories = new Map(doc.categories.map((c) => [c.id, { ...c, name: String(c.name || 'Untitled'), color: COLORS.includes(c.color) ? c.color : 'grey', parent: c.parent ?? null }]));
   for (const c of categories.values()) {
     if (c.parent !== null && !categories.has(c.parent)) c.parent = null;
@@ -45,10 +47,10 @@ export function normalize(raw) {
     }
   }
   doc.categories = [...categories.values()];
-  doc.bookmarks = doc.bookmarks.filter((b) => typeof b.url === 'string' && b.url.trim()).map(({ folder, ...b }) => ({
+  doc.bookmarks = doc.bookmarks.filter((b) => typeof b.url === 'string' && b.url.trim()).map(({ folder, category, ...b }) => ({
     ...b,
     title: String(b.title || b.url),
-    category: categories.has(b.category) ? b.category : null,
+    categories: [...new Set(Array.isArray(b.categories) ? b.categories : [category])].filter((id) => categories.has(id)),
     tags: cleanTags(b.tags),
     added: String(b.added ?? ''),
   }));
@@ -101,6 +103,7 @@ const bookmarkText = (b) => {
   return ownText.get(b);
 };
 const ORDER = {
+  brave: () => 0, // the order of the file
   title: (a, b) => collator.compare(a.title, b.title),
   site: (a, b) => siteCollator.compare(site(a.url), site(b.url)) || collator.compare(a.title, b.title),
   'title-desc': (a, b) => ORDER.title(b, a),
@@ -109,16 +112,16 @@ const ORDER = {
   'added-asc': (a, b) => (a.added < b.added ? -1 : a.added > b.added ? 1 : 0),
 };
 
-/** category: undefined = any, null = none set. A category includes its subcategories. */
+/** category: undefined = any, null = in none. A category includes its subcategories. */
 export function query(doc, { text = '', category, tags = [], sort } = {}) {
   const words = fold(text).split(/\s+/).filter(Boolean);
   const inside = category ? descendants(doc, category) : null;
   const categoryText = new Map(words.length ? doc.categories.map((c) => [c.id, fold(categoryPath(doc, c.id).join('\n'))]) : []);
   return doc.bookmarks.filter((b) => {
-    if (inside ? !inside.has(b.category) : category === null && b.category !== null) return false;
+    if (inside ? !b.categories.some((c) => inside.has(c)) : category === null && b.categories.length) return false;
     if (!tags.every((t) => b.tags.includes(t))) return false;
-    return words.every((w) => bookmarkText(b).includes(w) || categoryText.get(b.category)?.includes(w));
-  }).sort(ORDER[sort ?? doc.settings.sort] ?? ORDER['added-desc']);
+    return words.every((w) => bookmarkText(b).includes(w) || b.categories.some((c) => categoryText.get(c).includes(w)));
+  }).sort(ORDER[sort ?? doc.settings.sort] ?? ORDER.brave);
 }
 
 // ---- edits ----
@@ -130,12 +133,17 @@ export const saveItem = (doc, list, item) => ({
 });
 export const removeBookmarks = (doc, ids) => ({ ...doc, bookmarks: doc.bookmarks.filter((b) => !ids.includes(b.id)) });
 
-export function patchBookmarks(doc, ids, { category, addTags = [], removeTags = [] }) {
+/** `category` replaces the ones a bookmark is in, or only those in the set `from`. `alsoIn` adds one. */
+export function patchBookmarks(doc, ids, { category, from, alsoIn, addTags = [], removeTags = [] }) {
+  const place = (now) => {
+    const kept = category === undefined ? now : category && from ? now.filter((c) => !from.has(c)) : [];
+    return [...new Set([...kept, category, alsoIn])].filter(Boolean);
+  };
   return {
     ...doc,
     bookmarks: doc.bookmarks.map((b) => (!ids.includes(b.id) ? b : {
       ...b,
-      category: category === undefined ? b.category : category,
+      categories: place(b.categories),
       tags: cleanTags([...b.tags, ...addTags]).filter((t) => !removeTags.includes(t)),
     })),
   };
@@ -147,13 +155,14 @@ export function removeCategory(doc, id) {
   return {
     ...doc,
     categories: doc.categories.filter((c) => c.id !== id).map((c) => (c.parent === id ? { ...c, parent } : c)),
-    bookmarks: doc.bookmarks.map((b) => (b.category === id ? { ...b, category: parent } : b)),
+    bookmarks: doc.bookmarks.map((b) => (b.categories.includes(id) ? { ...b, categories: [...new Set(b.categories.map((c) => (c === id ? parent : c)))].filter(Boolean) } : b)),
   };
 }
-/** The category, everything below it, and every bookmark in any of them. */
+/** The category, everything below it, and every bookmark that is not in some other category as well. */
 export function removeCategoryWithContents(doc, id) {
   const gone = descendants(doc, id);
-  return { ...doc, categories: doc.categories.filter((c) => !gone.has(c.id)), bookmarks: doc.bookmarks.filter((b) => !gone.has(b.category)) };
+  const bookmarks = doc.bookmarks.filter((b) => !b.categories.length || !b.categories.every((c) => gone.has(c)));
+  return { ...doc, categories: doc.categories.filter((c) => !gone.has(c.id)), bookmarks: bookmarks.map((b) => (b.categories.some((c) => gone.has(c)) ? { ...b, categories: b.categories.filter((c) => !gone.has(c)) } : b)) };
 }
 /** A null name removes the tag everywhere. */
 export const renameTag = (doc, from, to) => ({

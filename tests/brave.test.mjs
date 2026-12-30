@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyToApp, applyToBrave, describe, emptyState, plan, removesALot, stateFromImport } from '../extension/brave.js';
+import { applyToApp, applyToBrave, describe, emptyState, inBraveOrder, plan, removesALot, stateFromImport } from '../extension/brave.js';
 import { categoryPath, normalize, patchBookmarks, removeBookmarks, removeCategory, removeCategoryWithContents, saveItem } from '../src/model.js';
 
 /** A stand-in for chrome.bookmarks with the same rules. */
@@ -23,7 +23,7 @@ class Brave {
   async remove(id) { this.must(id); if (this.kids(id).length) throw new Error("Can't remove non-empty folder (use recursive to force)."); this.nodes.delete(id); }
 }
 const cat = (id, name, parent = null) => ({ id, name, color: 'red', parent });
-const bm = (id, category = null, more = {}) => ({ id, title: id.toUpperCase(), url: `https://${id}.x/`, category, tags: ['t'], added: '', ...more });
+const bm = (id, category = null, more = {}) => ({ id, title: id.toUpperCase(), url: `https://${id}.x/`, categories: category ? [category] : [], tags: ['t'], added: '', ...more });
 const sync = async (doc, brave, state) => {
   const p = plan(doc, [brave.tree()], state);
   const next = applyToApp(doc, p.app);
@@ -68,9 +68,9 @@ test('changes in Brave reach the app and keep tags', async () => {
   await brave.move(brave.find('B').id, { parentId: folder.id });
   await brave.remove(brave.find('D').id);
   ({ doc } = await sync(doc, brave, state));
-  assert.deepEqual(categoryPath(doc, named(doc, 'Added').category), ['Games', 'Retro']);
+  assert.deepEqual(categoryPath(doc, named(doc, 'Added').categories[0]), ['Games', 'Retro']);
   assert.deepEqual([get(doc, 'a').title, get(doc, 'a').tags], ['Renamed', ['t']]);
-  assert.deepEqual(categoryPath(doc, get(doc, 'b').category), ['Games', 'Retro']);
+  assert.deepEqual(categoryPath(doc, get(doc, 'b').categories[0]), ['Games', 'Retro']);
   assert.equal(get(doc, 'd'), undefined);
 });
 test('moving between the bookmarks bar and Other bookmarks is not a change', async () => {
@@ -99,7 +99,7 @@ test('an edit beats a removal, from either side', async () => {
   doc = saveItem(removeCategoryWithContents(doc, 'p'), 'bookmarks', { id: 'a', title: 'A2' });
   ({ doc } = await sync(doc, brave, state));
   assert.equal(brave.path('A2'), 'Bookmarks bar/Cars');
-  assert.deepEqual(categoryPath(doc, named(doc, 'B2').category), ['Cars', 'Parts']);
+  assert.deepEqual(categoryPath(doc, named(doc, 'B2').categories[0]), ['Cars', 'Parts']);
 });
 test('both sides changed the same thing: the app wins', async () => {
   let { doc, brave, state } = await start();
@@ -147,7 +147,7 @@ test('first sync: removals since the import are carried over and old folders giv
   assert.equal(brave.path('A'), 'Other bookmarks/Cars'); // the folder of that name is reused
   assert.equal(brave.path('Bee'), 'Other bookmarks/Cars');
   assert.equal(brave.path('N'), 'Bookmarks bar/Games');
-  assert.equal(named(doc, 'Fresh').category, null);
+  assert.deepEqual(named(doc, 'Fresh').categories, []);
   assert.equal(brave.path('Fresh'), 'Other bookmarks');
 });
 test('first sync in a different browser combines both and removes nothing', async () => {
@@ -155,7 +155,7 @@ test('first sync in a different browser combines both and removes nothing', asyn
   const state = stateFromImport(imported(), [brave.tree()]);
   const { doc, p } = await sync(imported(), brave, state);
   assert.equal([...p.app, ...p.brave].filter((x) => x.op === 'remove').length, 0);
-  assert.deepEqual(categoryPath(doc, named(doc, 'X').category), ['Mine']);
+  assert.deepEqual(categoryPath(doc, named(doc, 'X').categories[0]), ['Mine']);
   assert.equal(doc.bookmarks.length, 6);
 });
 test('emptying one side needs approval; small clean-ups do not', async () => {
@@ -165,4 +165,111 @@ test('emptying one side needs approval; small clean-ups do not', async () => {
   assert.equal(removesALot(plan(removeBookmarks(doc, doc.bookmarks.slice(0, 15).map((b) => b.id)), [brave.tree()], state)), false);
   assert.equal(removesALot(plan(doc, [new Brave().tree()], state)), true);
   assert.equal(removesALot(plan({ ...doc, bookmarks: [] }, [brave.tree()], state)), true);
+});
+
+const places = (brave, title) => [...brave.nodes.values()].filter((n) => n.title === title).map((n) => brave.nodes.get(n.parentId).title).sort();
+test('a bookmark in several categories has a copy in each folder, and they stay alike', async () => {
+  let { doc, brave, state } = await start();
+  ({ doc, state } = await sync(patchBookmarks(doc, ['a'], { alsoIn: 'g' }), brave, state));
+  assert.deepEqual(places(brave, 'A'), ['Cars', 'Games']);
+  // Renaming one copy in Brave renames the other.
+  await brave.update([...brave.nodes.values()].find((n) => n.title === 'A').id, { title: 'A2' });
+  ({ doc, state } = await sync(doc, brave, state));
+  assert.deepEqual([get(doc, 'a').title, places(brave, 'A2')], ['A2', ['Cars', 'Games']]);
+  // Renaming in the app reaches both.
+  ({ doc, state } = await sync(saveItem(doc, 'bookmarks', { id: 'a', title: 'A3' }), brave, state));
+  assert.deepEqual(places(brave, 'A3'), ['Cars', 'Games']);
+  // Moving one copy in Brave moves only that one.
+  const inGames = brave.kids(brave.find('Games').id).find((n) => n.title === 'A3');
+  await brave.move(inGames.id, { parentId: brave.find('Parts').id });
+  ({ doc, state } = await sync(doc, brave, state));
+  assert.deepEqual(get(doc, 'a').categories.sort(), ['c', 'p']);
+  // Removing one copy in Brave takes it out of that category only; removing the last deletes it.
+  await brave.remove(inGames.id);
+  ({ doc, state } = await sync(doc, brave, state));
+  assert.deepEqual(get(doc, 'a').categories, ['c']);
+  await brave.remove(brave.find('A3').id);
+  ({ doc } = await sync(doc, brave, state));
+  assert.equal(get(doc, 'a'), undefined);
+});
+test('taking a bookmark out of one category, or deleting it, in the app', async () => {
+  let { doc, brave, state } = await start();
+  ({ doc, state } = await sync(patchBookmarks(doc, ['a'], { alsoIn: 'g' }), brave, state));
+  ({ doc, state } = await sync(patchBookmarks(doc, ['a'], { category: 'p', from: new Set(['c']) }), brave, state));
+  assert.deepEqual(places(brave, 'A'), ['Games', 'Parts']);
+  ({ doc, state } = await sync(removeCategoryWithContents(doc, 'g'), brave, state));
+  assert.deepEqual([places(brave, 'A'), brave.find('D')], [['Parts'], undefined]);
+  ({ doc, state } = await sync(patchBookmarks(doc, ['a'], { alsoIn: 'c' }), brave, state));
+  await sync(removeBookmarks(doc, ['a']), brave, state);
+  assert.deepEqual(places(brave, 'A'), []);
+});
+test('copying a bookmark to another folder in Brave adds a category, not a second bookmark', async () => {
+  let { doc, brave, state } = await start();
+  await brave.create({ parentId: brave.find('Games').id, title: 'A', url: 'https://a.x/' });
+  ({ doc, state } = await sync(doc, brave, state));
+  assert.deepEqual([get(doc, 'a').categories.sort(), doc.bookmarks.length], [['c', 'g'], 4]);
+  // Dragging one copy into the folder of the other leaves one.
+  const copy = brave.kids(brave.find('Games').id).find((n) => n.title === 'A');
+  await brave.move(copy.id, { parentId: brave.find('Cars').id });
+  ({ doc } = await sync(doc, brave, state));
+  assert.deepEqual([get(doc, 'a').categories, places(brave, 'A')], [['c'], ['Cars']]);
+});
+test('combining with a browser that already has the copies adds nothing', async () => {
+  const { doc, brave, state } = await start();
+  const r = await sync(patchBookmarks(doc, ['a', 'b'], { alsoIn: 'g' }), brave, state);
+  const p = plan(r.doc, [brave.tree()], emptyState());
+  assert.deepEqual([p.app, p.brave], [[], []]);
+});
+test('the app follows the order in Brave', async () => {
+  let { doc, brave, state } = await start();
+  const nodes = [...brave.nodes]; // put the last bookmark and folder first
+  brave.nodes = new Map([...nodes.slice(0, 4), ...nodes.slice(4).reverse()]);
+  const sorted = inBraveOrder(doc, [brave.tree()], state);
+  assert.deepEqual(sorted.bookmarks.map((b) => b.id), ['d', 'b', 'a', 'e']);
+  assert.deepEqual(sorted.categories.map((c) => c.id), ['g', 'c', 'p']);
+  assert.equal(inBraveOrder(sorted, [brave.tree()], state), sorted);
+});
+test('random edits on both sides always end up the same on both', async () => {
+  let seed = 1;
+  const random = (n) => { seed = (seed * 16807) % 2147483647; return seed % n; };
+  const pick = (list) => list[random(list.length)];
+  for (let run = 0; run < 150; run++) {
+    let { doc, brave, state } = await start();
+    let n = 0;
+    for (let round = 0; round < 6; round++) {
+      for (let i = random(5); i > 0; i--) {
+        const b = pick(doc.bookmarks), c = pick(doc.categories), d = pick(doc.categories);
+        const name = `${run}-${round}-${n++}`;
+        doc = normalize([
+          () => saveItem(doc, 'bookmarks', bm(`app${name}`, c?.id)),
+          () => (b ? saveItem(doc, 'bookmarks', { id: b.id, title: `T${name}` }) : doc),
+          () => (b ? removeBookmarks(doc, [b.id]) : doc),
+          () => (b && c ? patchBookmarks(doc, [b.id], { alsoIn: c.id }) : doc),
+          () => (b ? patchBookmarks(doc, [b.id], { category: c?.id ?? null, from: d && random(2) ? new Set([d.id]) : undefined }) : doc),
+          () => saveItem(doc, 'categories', cat(`cat${name}`, `C${name}`, d?.id ?? null)),
+          () => (c && d && c !== d ? saveItem(doc, 'categories', { id: c.id, parent: d.id }) : doc),
+          () => (c ? removeCategory(doc, c.id) : doc),
+          () => (c ? removeCategoryWithContents(doc, c.id) : doc),
+        ][random(9)]());
+      }
+      for (let i = random(5); i > 0; i--) {
+        const nodes = [...brave.nodes.values()].filter((x) => x.parentId && x.parentId !== '0');
+        const folders = ['1', '2', ...nodes.filter((x) => !x.url).map((x) => x.id)];
+        const x = pick(nodes), y = pick(nodes.filter((z) => z.url)), name = `${run}-${round}-${n++}`;
+        await [
+          () => brave.create({ parentId: pick(folders), title: `B${name}`, url: `https://b${name}.x/` }),
+          () => brave.create({ parentId: pick(folders), title: `F${name}` }),
+          () => y && brave.create({ parentId: pick(folders), title: y.title, url: y.url }),
+          () => x && brave.update(x.id, { title: `R${name}` }),
+          () => x && brave.move(x.id, { parentId: pick(folders) }),
+          () => x && brave.remove(x.id),
+        ][random(6)]()?.catch(() => {}); // Brave refuses some of these, as it should
+      }
+      ({ doc, state } = await sync(doc, brave, state));
+      const here = doc.bookmarks.flatMap((b) => (b.categories.length ? b.categories : [null]).map((c) => [b.title, b.url, ...(c ? categoryPath(doc, c) : [])].join('|'))).sort();
+      const there = [...brave.nodes.values()].filter((x) => x.url).map((x) => { const path = []; for (let p = brave.nodes.get(x.parentId); p.parentId !== '0'; p = brave.nodes.get(p.parentId)) path.unshift(p.title); return [x.title, x.url, ...path].join('|'); }).sort();
+      assert.deepEqual(there, here, `run ${run}, round ${round}`);
+      assert.equal([...brave.nodes.values()].filter((x) => !x.url).length - 4, doc.categories.length);
+    }
+  }
 });

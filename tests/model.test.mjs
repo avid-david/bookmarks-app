@@ -71,7 +71,7 @@ test('hand-edited files are repaired where safe and refused where not', () => {
   const d = parseDoc('\uFEFF{"bookmarks":[{"url":"https://x.y","category":"gone","tags":["a","a"," "]},{"title":"no address"}],"categories":[{"id":"p","name":"P","parent":"q"},{"id":"q","name":"Q","parent":"p"}]}');
   assert.equal(d.bookmarks.length, 1);
   assert.equal(d.bookmarks[0].title, 'https://x.y');
-  assert.equal(d.bookmarks[0].category, null);
+  assert.deepEqual(d.bookmarks[0].categories, []);
   assert.deepEqual(d.bookmarks[0].tags, ['a']);
   assert.ok(d.bookmarks[0].id);
   assert.ok(d.categories.some((c) => c.parent === null), 'category loop is broken');
@@ -92,7 +92,7 @@ test('edits never change the original document', () => {
 });
 test('bulk edit moves, categorises and tags', () => {
   const d = patchBookmarks(doc(), ['a', 'b'], { category: 'f1', addTags: ['z', 'shop'], removeTags: ['light'] });
-  assert.deepEqual(d.bookmarks.map((b) => b.category), ['f1', 'f1', null]);
+  assert.deepEqual(d.bookmarks.map((b) => b.categories), [['f1'], ['f1'], []]);
   assert.deepEqual(d.bookmarks[0].tags, ['shop', 'z']);
   assert.deepEqual(d.bookmarks[1].tags, ['Guide', 'z', 'shop']);
 });
@@ -100,7 +100,7 @@ test('removing a category moves its contents up, never deletes bookmarks', () =>
   const d = removeCategory(doc(), 'f1');
   assert.equal(d.categories.find((f) => f.id === 'f2').parent, null);
   const e = removeCategory(doc(), 'f2');
-  assert.equal(e.bookmarks.find((b) => b.id === 'b').category, 'f1');
+  assert.deepEqual(e.bookmarks.find((b) => b.id === 'b').categories, ['f1']);
   assert.equal(e.bookmarks.length, 3);
 });
 test('renaming a tag can merge or remove it', () => {
@@ -116,7 +116,23 @@ test('removing a category with its contents takes the subcategories and nothing 
 });
 test('a version 1 file loses its folders, keeps every bookmark and its category', () => {
   const d = parseDoc('{"version":1,"categories":[{"id":"c","name":"C","color":"red"}],"folders":[{"id":"f","name":"F","parent":null}],"bookmarks":[{"id":"1","url":"https://a.b","folder":"f","category":"c"},{"id":"2","url":"https://b.c","folder":"f","category":null}]}');
-  assert.deepEqual(d.bookmarks.map((b) => [b.id, b.category, 'folder' in b]), [['1', 'c', false], ['2', null, false]]);
-  assert.deepEqual([d.version, d.categories[0].parent, 'folders' in d], [2, null, false]);
+  assert.deepEqual(d.bookmarks.map((b) => [b.id, b.categories, 'folder' in b, 'category' in b]), [['1', ['c'], false, false], ['2', [], false, false]]);
+  assert.deepEqual([d.version, d.categories[0].parent, 'folders' in d, d.settings.sort], [3, null, false, 'brave']);
   assert.ok(!serializeDoc(d).includes('folder'));
+});
+test('a bookmark can be in several categories', () => {
+  let d = patchBookmarks(doc(), ['a'], { alsoIn: 'f2' });
+  assert.deepEqual(d.bookmarks[0].categories, ['f3', 'f2']);
+  assert.deepEqual([{ category: 'f1' }, { category: 'f3' }, { text: 'dmx karicky' }].map((q) => ids(query(d, { ...q, sort: 'brave' }))), ['ab', 'a', 'a']);
+  // Moving out of one category leaves the others; without one, it replaces them all.
+  assert.deepEqual(patchBookmarks(d, ['a'], { category: 'f1', from: new Set(['f3']) }).bookmarks[0].categories, ['f2', 'f1']);
+  assert.deepEqual(patchBookmarks(d, ['a'], { category: 'f1' }).bookmarks[0].categories, ['f1']);
+  assert.deepEqual(patchBookmarks(d, ['a'], { category: null, from: new Set(['f3']) }).bookmarks[0].categories, []);
+  // Deleting one of its categories with the contents keeps it in the other.
+  d = removeCategoryWithContents(d, 'f1');
+  assert.deepEqual(d.bookmarks.map((b) => [b.id, b.categories]), [['a', ['f3']], ['c', []]]);
+});
+test('Brave order is the order of the file', () => {
+  assert.equal(ids(query(doc(), { sort: 'brave' })), 'abc');
+  assert.equal(emptyDoc().settings.sort, 'brave');
 });

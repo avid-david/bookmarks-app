@@ -1,7 +1,7 @@
 // Runs in the background: keeps Brave's bookmarks and bookmarks.json in step.
 import { GitHubFile, SyncError } from '../src/sync.js';
 import { parseDoc, serializeDoc } from '../src/model.js';
-import { applyToApp, applyToBrave, describe, plan, removesALot, stateFromImport } from './brave.js';
+import { applyToApp, applyToBrave, describe, inBraveOrder, plan, removesALot, stateFromImport } from './brave.js';
 
 const saved = chrome.storage.local;
 let running = null, again = false, timer;
@@ -51,9 +51,10 @@ async function run(approved) {
     if (changes) await report('working');
     if (!state) await saved.set({ state: base, repo: file.name }); // so that an interrupted first sync carries on with the same rules
 
-    const next = applyToApp(doc, p.app);
-    if (p.app.length) {
-      try { await file.write(serializeDoc(next), read.sha, 'Sync from Brave'); } catch (e) {
+    // Once there is nothing else to do, take over the order Brave shows them in.
+    const next = changes || !state ? applyToApp(doc, p.app) : inBraveOrder(doc, tree, state);
+    if (next !== doc) {
+      try { await file.write(serializeDoc(next), read.sha, changes ? 'Sync from Brave' : 'Order as in Brave'); } catch (e) {
         if (!state) await saved.remove('state');
         if (e.kind === 'conflict' && attempt < 5) continue;
         throw e; // Brave has not been touched
@@ -61,6 +62,7 @@ async function run(approved) {
     }
     const done = await applyToBrave(chrome.bookmarks, p, next);
     if (changes || !state || JSON.stringify(done.state) !== JSON.stringify(state)) await saved.set({ state: done.state, repo: file.name });
+    if (changes || !state) again = true;
     const problems = done.problems.length ? done.problems : changes ? [] : status?.problems ?? [];
     return report('ok', { changed: changes ? Date.now() : status?.changed, problems });
   }

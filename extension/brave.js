@@ -1,20 +1,13 @@
 // Works out what has to change on each side to bring Brave and bookmarks.json in step, and applies it.
-// Categories in the app are folders in Brave. Nothing here touches the browser except through the `api` handed to applyToBrave.
+// Categories in the app are folders in Brave. A bookmark in several categories has a copy in each of those folders;
+// here such a bookmark is one record with several copies. Nothing touches the browser except through the `api` handed to applyToBrave.
 import { COLORS, byId, categoryPath, newId, normalize, saveItem, removeBookmarks, removeCategory } from '../src/model.js';
 
 const ROOTS = { 'bookmarks-bar': '1', other: '2', mobile: '3' }; // Brave's fixed folders. For the app all three mean "no category".
 
 const urlOf = (url) => { try { return new URL(url).href; } catch { return url; } };
 const fields = ({ title, url, parent }) => ({ title, url, parent });
-
-// Both sides in the same shape: id -> { kind, title, url, parent }
-
-function readApp(doc) {
-  const items = new Map();
-  for (const c of doc.categories) items.set(c.id, { kind: 'folder', title: c.name, parent: c.parent });
-  for (const b of doc.bookmarks) items.set(b.id, { kind: 'bookmark', title: b.title, url: b.url, parent: b.category });
-  return items;
-}
+const multi = (map, key, value) => map.set(key, [...(map.get(key) ?? []), value]);
 
 const braveItem = (n) => ({ kind: n.url === undefined ? 'folder' : 'bookmark', title: n.title || n.url || 'Untitled', url: n.url, parent: n.parentId, added: n.dateAdded });
 
@@ -35,7 +28,11 @@ function readBrave(tree) {
   return { items, roots };
 }
 
-export const emptyState = () => ({ pairs: {}, skip: {} });
+/**
+ * folders: category id -> { id, app, brave }. bookmarks: bookmark id -> [{ id, app, brave }], one per copy in Brave.
+ * `app` and `brave` are what each side looked like after the last sync; `id` is Brave's.
+ */
+export const emptyState = () => ({ folders: {}, bookmarks: {}, skip: {} });
 
 /**
  * What the last sync would have remembered, worked out from the original import, so that removals since then
@@ -45,46 +42,36 @@ export const emptyState = () => ({ pairs: {}, skip: {} });
 export function stateFromImport(doc, tree) {
   const { items: B } = readBrave(tree);
   const byUrl = new Map();
-  for (const [bid, b] of B) if (b.kind === 'bookmark') byUrl.set(urlOf(b.url), [...(byUrl.get(urlOf(b.url)) ?? []), bid]);
+  for (const [bid, b] of B) if (b.kind === 'bookmark') multi(byUrl, urlOf(b.url), bid);
   const still = (doc?.bookmarks ?? []).filter((b) => byUrl.has(urlOf(b.url))).length;
   if (still < Math.max(1, (doc?.bookmarks.length ?? 0) / 2)) return emptyState();
 
-  const pairs = {};
+  const bookmarks = {};
   for (const a of doc.bookmarks) {
     const bid = byUrl.get(urlOf(a.url))?.shift();
-    const app = { title: a.title, url: a.url, parent: a.category };
-    pairs[a.id] = bid
-      ? { kind: 'bookmark', id: bid, app: { ...app, parent: undefined }, brave: { title: a.title, url: B.get(bid).url, parent: B.get(bid).parent } } // no known place in the app: its category wins
-      : { kind: 'bookmark', id: `gone-${a.id}`, app, brave: {} }; // removed in Brave
+    const app = { title: a.title, url: a.url, parent: a.categories[0] ?? null };
+    bookmarks[a.id] = [bid
+      ? { id: bid, app: { ...app, parent: undefined }, brave: { title: a.title, url: B.get(bid).url, parent: B.get(bid).parent } } // its place then is unknown, so its category now wins
+      : { id: `gone-${a.id}`, app, brave: {} }]; // removed in Brave
   }
-  return { ...emptyState(), pairs, replaceFolders: true };
+  return { ...emptyState(), bookmarks, replaceFolders: true };
 }
 
 /** Lists of changes for the app and for Brave. `state` is what the last sync returned. */
 export function plan(doc, tree, state) {
-  const A = readApp(doc);
   const { items: B, roots } = readBrave(tree);
+  const C = new Map(doc.categories.map((c) => [c.id, { title: c.name, parent: c.parent }]));
   const app = [], brave = [];
-  const links = new Map(), back = new Map(), old = new Map();
-  const link = (id, bid) => { links.set(id, bid); back.set(bid, id); };
-  for (const [id, p] of Object.entries(state.pairs)) if (A.has(id) || B.has(p.id)) { link(id, p.id); old.set(id, p); }
-  const samePlace = (a, b) => (a === null ? roots.has(b) : links.get(a) === b);
 
-  // Pair up what is on both sides already: folders by name and place, bookmarks by address, in the same folder if possible.
-  const freeApp = new Map([...A].filter(([id]) => !links.has(id)));
-  const urls = new Map();
-  for (const [id, a] of freeApp) if (a.kind === 'bookmark') urls.set(urlOf(a.url), [...(urls.get(urlOf(a.url)) ?? []), id]);
+  // ---- folders: pair up, then compare ----
+  const links = new Map(), back = new Map();
+  const link = (id, bid) => { links.set(id, bid); back.set(bid, id); };
+  for (const [id, was] of Object.entries(state.folders)) if (C.has(id) || B.has(was.id)) link(id, was.id);
+  const samePlace = (id, bid) => (id === null ? roots.has(bid) : links.get(id) === bid);
   for (const [bid, b] of B) {
     if (b.kind !== 'folder' || back.has(bid)) continue;
-    const id = [...freeApp].find(([, a]) => a.kind === 'folder' && a.title === b.title && samePlace(a.parent, b.parent))?.[0];
-    if (id) { freeApp.delete(id); link(id, bid); }
-  }
-  for (const exact of [true, false]) {
-    for (const [bid, b] of B) {
-      if (b.kind !== 'bookmark' || back.has(bid)) continue;
-      const id = urls.get(urlOf(b.url))?.find((x) => freeApp.has(x) && (!exact || samePlace(freeApp.get(x).parent, b.parent)));
-      if (id) { freeApp.delete(id); link(id, bid); }
-    }
+    const id = [...C].find(([x, c]) => !links.has(x) && c.title === b.title && samePlace(c.parent, b.parent))?.[0];
+    if (id) link(id, bid);
   }
 
   // Make sure a folder exists on the side that is about to need it.
@@ -92,7 +79,7 @@ export function plan(doc, tree, state) {
   const needInApp = (bid) => {
     if (roots.has(bid)) return null;
     const known = back.get(bid), b = B.get(bid);
-    if (known && (A.has(known) || madeInApp.has(known))) return known;
+    if (known && (C.has(known) || madeInApp.has(known))) return known;
     if (!known && state.replaceFolders) return needInApp(b.parent);
     const id = known ?? newId();
     madeInApp.add(id); link(id, bid);
@@ -102,106 +89,164 @@ export function plan(doc, tree, state) {
   const needInBrave = (id) => {
     if (id === null || B.has(links.get(id)) || madeInBrave.has(id)) return;
     madeInBrave.add(id); links.delete(id);
-    const a = A.get(id);
-    needInBrave(a.parent);
-    brave.push({ op: 'add', kind: 'folder', app: id, title: a.title, parent: a.parent });
+    const c = C.get(id);
+    needInBrave(c.parent);
+    brave.push({ op: 'add', kind: 'folder', app: id, title: c.title, parent: c.parent });
   };
-  const bringToApp = (id, bid) => {
-    const b = B.get(bid), parent = needInApp(b.parent);
-    app.push({ op: 'add', kind: 'bookmark', id, title: b.title, url: b.url, parent, added: b.added });
-    link(id, bid);
-    if (!samePlace(parent, b.parent)) { needInBrave(parent); brave.push({ op: 'move', kind: 'bookmark', id: bid, parent }); }
-  };
-  const bringToBrave = (id) => {
-    const a = A.get(id);
-    needInBrave(a.parent); links.delete(id);
-    brave.push({ op: 'add', kind: 'bookmark', app: id, title: a.title, url: a.url, parent: a.parent });
-  };
-
-  /** On both sides: copy what changed. The app wins if both did. */
-  const compare = (id, bid) => {
-    const a = A.get(id), b = B.get(bid), was = old.get(id);
-    const here = {}, there = {};
-    for (const key of a.kind === 'folder' ? ['title'] : ['title', 'url']) {
-      const same = key === 'url' ? urlOf(a.url) === urlOf(b.url) : a[key] === b[key];
-      if (same) continue;
-      if (!was || a[key] !== was.app[key]) there[key] = a[key];
-      else if (b[key] !== was.brave[key]) here[key] = b[key];
-    }
-    if (Object.keys(there).length) brave.push({ op: 'set', kind: a.kind, id: bid, ...there });
-    if (!samePlace(a.parent, b.parent)) {
-      if (!was || a.parent !== was.app.parent) { needInBrave(a.parent); brave.push({ op: 'move', kind: a.kind, id: bid, parent: a.parent }); }
-      else if (b.parent !== was.brave.parent) here.parent = needInApp(b.parent);
-    }
-    if (Object.keys(here).length) app.push({ op: 'set', kind: a.kind, id, ...here });
-  };
-  const edited = (now, was) => now.title !== was.title || now.url !== was.url || now.parent !== was.parent;
-
   for (const [id, bid] of [...links]) {
-    const a = A.get(id), b = B.get(bid), was = old.get(id);
-    if (a && b) compare(id, bid);
-    else if ((a ?? b).kind === 'folder') continue; // decided last
-    else if (b) { if (edited(b, was.brave)) bringToApp(id, bid); else brave.push({ op: 'remove', kind: 'bookmark', id: bid }); }
-    else if (edited(a, was.app)) bringToBrave(id);
-    else app.push({ op: 'remove', kind: 'bookmark', id });
+    const c = C.get(id), b = B.get(bid), was = state.folders[id];
+    if (!c || !b) continue; // decided last
+    if (c.title !== b.title) {
+      if (!was || c.title !== was.app.title) brave.push({ op: 'set', kind: 'folder', id: bid, title: c.title });
+      else if (b.title !== was.brave.title) app.push({ op: 'set', kind: 'folder', id, title: b.title });
+    }
+    if (!samePlace(c.parent, b.parent)) {
+      if (!was || c.parent !== was.app.parent) { needInBrave(c.parent); brave.push({ op: 'move', kind: 'folder', id: bid, parent: c.parent }); }
+      else if (b.parent !== was.brave.parent) app.push({ op: 'set', kind: 'folder', id, parent: needInApp(b.parent) });
+    }
   }
 
-  // New on one side.
-  for (const [bid, b] of B) {
-    if (back.has(bid)) continue;
-    if (b.kind === 'folder') needInApp(bid); else bringToApp(newId(), bid);
-  }
+  // ---- bookmarks: one record each, with a copy per category ----
+  // copy: { to: category or null, bid: Brave's id if there is one, was: how it looked after the last sync }
+  const records = [], used = new Set(), leaving = [];
   const skip = {};
-  for (const [id, a] of A) {
-    if (links.has(id) || old.has(id) || madeInBrave.has(id)) continue;
-    if (a.kind === 'folder') needInBrave(id);
-    else if (state.skip[id] === a.url) skip[id] = a.url; // Brave refused this address before
-    else bringToBrave(id);
+  for (const a of doc.bookmarks) {
+    const slots = (state.bookmarks[a.id] ?? []).map((was) => ({ ...was, was, bid: B.has(was.id) ? was.id : undefined }));
+    for (const s of slots) if (s.bid) used.add(s.bid);
+    const renamed = slots.some((s) => a.title !== s.app.title || a.url !== s.app.url);
+    const copies = [], open = [];
+    for (const to of a.categories.length ? a.categories : [null]) {
+      const i = slots.findIndex((s) => s.app.parent === to);
+      if (i < 0) { open.push(to); continue; }
+      const [s] = slots.splice(i, 1);
+      if (s.bid) copies.push({ to: B.get(s.bid).parent !== s.brave.parent && !samePlace(to, B.get(s.bid).parent) ? needInApp(B.get(s.bid).parent) : to, bid: s.bid, was: s.was });
+      else if (renamed) copies.push({ to }); // removed in Brave but edited here: the edit wins
+    }
+    for (const to of open) {
+      const i = slots.findIndex((s) => s.bid); // moved here
+      const [s] = i < 0 ? [] : slots.splice(i, 1);
+      copies.push(s ? { to, bid: s.bid, was: s.was } : { to });
+    }
+    for (const s of slots) { // taken out of a category here, unless it was moved in Brave meanwhile
+      if (!s.bid) continue;
+      if (s.app.parent !== undefined && B.get(s.bid).parent !== s.brave.parent) copies.push({ to: needInApp(B.get(s.bid).parent), bid: s.bid, was: s.was }); else leaving.push(s.bid);
+    }
+    records.push({ id: a.id, a, title: a.title, url: a.url, copies });
+  }
+  for (const [id, slots] of Object.entries(state.bookmarks)) { // deleted here
+    if (byId(doc.bookmarks, id)) continue;
+    const kept = [];
+    for (const was of slots) {
+      const b = B.get(was.id);
+      if (!b) continue;
+      used.add(was.id);
+      if (['title', 'url', 'parent'].some((k) => b[k] !== was.brave[k])) kept.push({ to: needInApp(b.parent), bid: was.id, was }); else leaving.push(was.id);
+    }
+    if (kept.length) { const b = B.get(kept[0].bid); records.push({ id, title: b.title, url: b.url, added: b.added, copies: kept }); }
   }
 
-  // Folders missing on one side go, unless something above still needed them. Innermost first.
-  for (const [bid, b] of [...B].reverse()) {
+  // Copies Brave does not have yet: maybe it does, but we have not seen it before. Same folder first.
+  const free = new Map();
+  for (const [bid, b] of B) if (b.kind === 'bookmark' && !used.has(bid)) multi(free, urlOf(b.url), bid);
+  const take = (url, test) => { const list = free.get(url) ?? []; const i = list.findIndex(test); return i < 0 ? undefined : list.splice(i, 1)[0]; };
+  for (const exact of [true, false]) {
+    for (const r of records) for (const c of r.copies) c.bid ??= take(urlOf(r.url), (bid) => !exact || samePlace(c.to, B.get(bid).parent));
+  }
+  // The rest is new in Brave: another category for a bookmark we know, or a new bookmark.
+  const known = new Map();
+  for (const r of records) multi(known, urlOf(r.url), r);
+  for (const [url, list] of free) for (const bid of list) {
+    const b = B.get(bid), to = needInApp(b.parent);
+    const r = to && known.get(url)?.find((x) => x.title === b.title && x.copies.length && x.copies.every((c) => c.to && c.to !== to));
+    if (r) r.copies.push({ to, bid });
+    else { const fresh = { id: newId(), title: b.title, url: b.url, added: b.added, copies: [{ to, bid }] }; records.push(fresh); multi(known, url, fresh); }
+  }
+
+  for (const r of records) {
+    // Two copies in one place, or one outside any category next to others, are one too many.
+    const placed = r.copies.filter((c) => c.to), wanted = placed.length ? placed : r.copies.slice(0, 1);
+    r.copies = r.copies.filter((c) => { const keep = wanted.includes(c) && wanted.find((x) => x.to === c.to) === c; if (!keep && c.bid) leaving.push(c.bid); return keep; });
+    if (!r.copies.length) { app.push({ op: 'remove', kind: 'bookmark', id: r.id }); continue; }
+    const categories = r.copies.map((c) => c.to).filter(Boolean);
+
+    // One title and address for all copies. The app wins if both sides changed it.
+    const change = {}, spread = {};
+    for (const key of ['title', 'url']) {
+      const seen = r.copies.filter((c) => c.was && c.bid);
+      if (r.a && seen.some((c) => c.was.app[key] !== r.a[key])) { spread[key] = true; continue; }
+      const c = seen.find((x) => B.get(x.bid)[key] !== x.was.brave[key]);
+      if (!c) continue;
+      spread[key] = true;
+      if (r.a && B.get(c.bid)[key] !== r.a[key]) change[key] = r[key] = B.get(c.bid)[key];
+    }
+    if (!r.a) app.push({ op: 'add', kind: 'bookmark', id: r.id, title: r.title, url: r.url, categories, added: r.added });
+    else {
+      if (categories.length !== r.a.categories.length || categories.some((x) => !r.a.categories.includes(x))) change.categories = categories;
+      if (Object.keys(change).length) app.push({ op: 'set', kind: 'bookmark', id: r.id, ...change });
+    }
+
+    for (const c of r.copies) {
+      if (!c.bid) {
+        if (state.skip[r.id] === r.url) { skip[r.id] = r.url; continue; } // Brave refused this address before
+        needInBrave(c.to);
+        brave.push({ op: 'add', kind: 'bookmark', app: r.id, copy: c, title: r.title, url: r.url, parent: c.to });
+        continue;
+      }
+      const b = B.get(c.bid), set = {};
+      if (r.title !== b.title && (spread.title || !c.was)) set.title = r.title;
+      if (urlOf(r.url) !== urlOf(b.url) && (spread.url || !c.was)) set.url = r.url;
+      if (Object.keys(set).length) brave.push({ op: 'set', kind: 'bookmark', id: c.bid, ...set });
+      if (!samePlace(c.to, b.parent)) { needInBrave(c.to); brave.push({ op: 'move', kind: 'bookmark', id: c.bid, parent: c.to }); }
+    }
+  }
+  for (const id of leaving) brave.push({ op: 'remove', kind: 'bookmark', id });
+
+  // ---- folders again: new ones, and those missing on one side, unless something above still needed them ----
+  for (const [bid, b] of B) if (b.kind === 'folder' && !back.has(bid)) needInApp(bid);
+  for (const id of C.keys()) if (!links.has(id)) needInBrave(id);
+  for (const [bid, b] of [...B].reverse()) { // innermost first
     const id = back.get(bid);
-    if (b.kind === 'folder' && (id ? !A.has(id) && !madeInApp.has(id) : state.replaceFolders)) brave.push({ op: 'remove', kind: 'folder', id: bid });
+    if (b.kind === 'folder' && (id ? !C.has(id) && !madeInApp.has(id) : state.replaceFolders)) brave.push({ op: 'remove', kind: 'folder', id: bid });
   }
-  for (const [id, a] of A) if (a.kind === 'folder' && links.has(id) && !B.has(links.get(id))) app.push({ op: 'remove', kind: 'folder', id });
+  for (const id of C.keys()) if (links.has(id) && !B.has(links.get(id))) app.push({ op: 'remove', kind: 'folder', id });
 
-  return { app, brave, links, skip, A, B, roots };
+  return { app, brave, links, records, leaving, skip, B, C, roots, size: doc.bookmarks.length };
 }
 
 const count = (ops, op, kind) => ops.filter((x) => x.op === op && x.kind === kind).length;
-const size = (items) => [...items.values()].filter((x) => x.kind === 'bookmark').length;
 
 /** More than 20 bookmarks and over 30% of one side: ask first. */
-export function removesALot({ app, brave, A, B }) {
-  return [[app, A], [brave, B]].some(([ops, items]) => { const n = count(ops, 'remove', 'bookmark'); return n > 20 && n > size(items) * 0.3; });
+export function removesALot({ app, brave, size, B }) {
+  const there = [...B.values()].filter((b) => b.kind === 'bookmark').length;
+  return [[app, size], [brave, there]].some(([ops, total]) => { const n = count(ops, 'remove', 'bookmark'); return n > 20 && n > total * 0.3; });
 }
 
 /** The plan in words: [{ side, title, lines }], removals first. */
 export function describe(p, doc) {
   const fresh = new Map(p.app.filter((x) => x.op === 'add' && x.kind === 'folder').map((x) => [x.id, x]));
-  const appPath = (id) => (id === null ? 'No category' : fresh.has(id) ? [fresh.get(id).parent && appPath(fresh.get(id).parent), fresh.get(id).title].filter(Boolean).join(' › ') : categoryPath(doc, id).join(' › '));
+  const appPath = (id) => (!id ? 'No category' : fresh.has(id) ? [fresh.get(id).parent && appPath(fresh.get(id).parent), fresh.get(id).title].filter(Boolean).join(' › ') : categoryPath(doc, id).join(' › '));
   const rootNames = { 'bookmarks-bar': 'Bookmarks bar', other: 'Other bookmarks', mobile: 'Mobile bookmarks' };
   const bravePath = (id) => (p.roots.has(id) ? rootNames[p.roots.get(id)] : p.B.has(id) ? `${bravePath(p.B.get(id).parent)} › ${p.B.get(id).title}` : '');
+  const all = (ids) => (ids.length ? ids.map(appPath).join(', ') : 'No category');
+  const inApp = (x) => (x.kind === 'folder' ? { ...p.C.get(x.id), place: appPath(p.C.get(x.id)?.parent) } : { ...byId(doc.bookmarks, x.id), place: all(byId(doc.bookmarks, x.id)?.categories ?? []) });
+  const inBrave = (x) => ({ ...p.B.get(x.id), place: bravePath(p.B.get(x.id)?.parent) });
   const groups = [];
-  for (const [side, ops, items, path] of [['Brave', p.brave, p.B, bravePath], ['The app', p.app, p.A, appPath]]) {
-    const now = (x) => items.get(x.id) ?? x;
-    const to = (x) => (side === 'Brave' && x.parent === null ? (x.kind === 'folder' ? 'Bookmarks bar' : 'Other bookmarks') : appPath(x.parent));
+  for (const [side, ops, now, nouns] of [['Brave', p.brave, inBrave, 'folders'], ['The app', p.app, inApp, 'categories']]) {
+    const to = (x) => (x.categories ? all(x.categories) : side === 'Brave' && !x.parent ? (x.kind === 'folder' ? 'Bookmarks bar' : 'Other bookmarks') : appPath(x.parent));
     const group = (op, kind, title, line, test = () => true) => {
       const lines = ops.filter((x) => x.op === op && x.kind === kind && test(x)).map(line).sort((a, b) => a.localeCompare(b));
       if (lines.length) groups.push({ side, title, lines });
     };
-    const noun = side === 'Brave' ? 'folders' : 'categories';
-    const where = (x) => `${now(x).title} (${path(now(x).parent)})`;
+    const where = (x) => `${now(x).title} (${now(x).place})`;
     group('remove', 'bookmark', 'Bookmarks removed', where);
-    group('remove', 'folder', `${noun[0].toUpperCase()}${noun.slice(1)} removed, once empty`, where);
-    group('add', 'folder', `New ${noun}`, (x) => `${x.title} (${to(x)})`);
+    group('remove', 'folder', `${nouns[0].toUpperCase()}${nouns.slice(1)} removed, once empty`, where);
+    group('add', 'folder', `New ${nouns}`, (x) => `${x.title} (${to(x)})`);
     group('add', 'bookmark', 'Bookmarks added', (x) => `${x.title} (${to(x)})`);
     for (const kind of ['bookmark', 'folder']) {
-      const word = kind === 'folder' ? noun : 'bookmarks';
-      const moved = (x) => `${now(x).title}: ${path(now(x).parent)} → ${to(x)}`;
+      const word = kind === 'folder' ? nouns : 'bookmarks';
+      const moved = (x) => `${now(x).title}: ${now(x).place} → ${to(x)}`;
       group('move', kind, `Moved ${word}`, moved);
-      group('set', kind, `Moved ${word}`, moved, (x) => x.parent !== undefined);
+      group('set', kind, `Moved ${word}`, moved, (x) => x.parent !== undefined || x.categories);
       group('set', kind, `Changed ${word}`, (x) => [x.title !== undefined && `${now(x).title} → ${x.title}`, x.url !== undefined && `${now(x).title}: ${now(x).url} → ${x.url}`].filter(Boolean).join('; '), (x) => x.title !== undefined || x.url !== undefined);
     }
   }
@@ -210,18 +255,17 @@ export function describe(p, doc) {
 
 export function applyToApp(doc, ops) {
   if (!ops.length) return doc;
-  for (const x of ops) {
-    if (x.op === 'remove') continue;
-    const folder = x.kind === 'folder';
-    const item = { id: x.id };
-    if (x.title !== undefined) { item[folder ? 'name' : 'title'] = x.title; if (!folder && x.op === 'set') item.titlePending = undefined; }
-    if (x.url !== undefined) item.url = x.url;
-    if (x.parent !== undefined) item[folder ? 'parent' : 'category'] = x.parent;
-    if (x.op === 'add' && folder) {
-      const used = new Set(doc.categories.map((c) => c.color));
-      item.color = byId(doc.categories, x.parent)?.color ?? COLORS.find((c) => !used.has(c)) ?? 'grey';
-    } else if (x.op === 'add') Object.assign(item, { tags: [], added: new Date(x.added ?? Date.now()).toISOString().replace(/\.\d+Z/, 'Z') });
-    doc = saveItem(doc, folder ? 'categories' : 'bookmarks', item);
+  for (const { op, kind, id, title, url, parent, categories, added } of ops) {
+    if (op === 'remove') continue;
+    const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+    if (kind === 'folder') {
+      const taken = new Set(doc.categories.map((c) => c.color));
+      const color = op === 'add' ? byId(doc.categories, parent)?.color ?? COLORS.find((c) => !taken.has(c)) ?? 'grey' : undefined;
+      doc = saveItem(doc, 'categories', given({ id, name: title, parent, color }));
+    } else {
+      const more = op === 'add' ? { tags: [], added: new Date(added ?? Date.now()).toISOString().replace(/\.\d+Z/, 'Z') } : title !== undefined ? { titlePending: undefined } : {};
+      doc = saveItem(doc, 'bookmarks', { ...given({ id, title, url, categories }), ...more });
+    }
   }
   const gone = ops.filter((x) => x.op === 'remove');
   doc = removeBookmarks(doc, gone.filter((x) => x.kind === 'bookmark').map((x) => x.id));
@@ -231,7 +275,7 @@ export function applyToApp(doc, ops) {
 
 /** Makes the changes in Brave and returns { state, problems }. `doc` is the app's document after applyToApp. */
 export async function applyToBrave(api, p, doc) {
-  const { B, links, roots, skip } = p;
+  const { B, links, records, leaving, roots, skip } = p;
   const problems = [];
   const now = new Map(B);
   const root = (type) => [...roots].find(([, t]) => t === type)?.[0] ?? ROOTS[type];
@@ -250,7 +294,8 @@ export async function applyToBrave(api, p, doc) {
 
   const refused = await run(of('add'), async (x) => {
     const node = await api.create({ parentId: target(x), title: x.title, ...(x.url && { url: x.url }) });
-    links.set(x.app, node.id); now.set(node.id, braveItem(node));
+    if (x.copy) x.copy.bid = node.id; else links.set(x.app, node.id);
+    now.set(node.id, braveItem(node));
   });
   for (const [x] of refused) if (x.kind === 'bookmark') skip[x.app] = x.url;
   report(refused);
@@ -268,11 +313,32 @@ export async function applyToBrave(api, p, doc) {
   }));
 
   // Remember both sides as they are now.
-  const A = readApp(doc);
-  const pairs = {};
+  const folders = {}, bookmarks = {};
   for (const [id, bid] of links) {
-    const a = A.get(id), b = now.get(bid);
-    if (b) pairs[id] = { kind: b.kind, id: bid, app: a ? fields(a) : {}, brave: fields(b) };
+    const c = byId(doc.categories, id), b = now.get(bid);
+    if (b) folders[id] = { id: bid, app: c ? { title: c.name, parent: c.parent } : {}, brave: fields(b) };
   }
-  return { state: { pairs, skip }, problems };
+  for (const r of records) {
+    const a = byId(doc.bookmarks, r.id);
+    const slots = r.copies.filter((c) => now.has(c.bid)).map((c) => ({ id: c.bid, app: { title: a.title, url: a.url, parent: c.to }, brave: fields(now.get(c.bid)) }));
+    if (slots.length) bookmarks[r.id] = slots;
+  }
+  // Not removed after all: look again next time.
+  for (const bid of leaving) if (now.has(bid)) bookmarks[`left-${bid}`] = [{ id: bid, app: {}, brave: fields(B.get(bid)) }];
+  return { state: { folders, bookmarks, skip }, problems };
+}
+
+/** The document with its bookmarks and categories in the order Brave shows them, or the same document if they already are. */
+export function inBraveOrder(doc, tree, state) {
+  const { items } = readBrave(tree);
+  const at = new Map([...items.keys()].map((id, i) => [id, i]));
+  const sorted = (list, place) => {
+    const places = new Map(list.map((x) => [x, place(x)]));
+    return [...list].sort((a, b) => places.get(a) - places.get(b) || 0);
+  };
+  const first = (slots) => Math.min(...(slots ?? []).map((s) => at.get(s.id) ?? Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+  const bookmarks = sorted(doc.bookmarks, (b) => first(state.bookmarks[b.id]));
+  const categories = sorted(doc.categories, (c) => first(state.folders[c.id] && [state.folders[c.id]]));
+  const same = (a, b) => a.every((x, i) => x === b[i]);
+  return same(bookmarks, doc.bookmarks) && same(categories, doc.categories) ? doc : { ...doc, bookmarks, categories };
 }

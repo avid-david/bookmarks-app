@@ -228,16 +228,14 @@ function navItem({ key, label, n, active, onclick }) {
 
 function sidebar(doc) {
   const tally = (get) => { const m = new Map(); for (const b of doc.bookmarks) for (const k of get(b)) m.set(k, (m.get(k) ?? 0) + 1); return m; };
-  const perCategory = tally((b) => [b.category]);
   const tags = [...tally((b) => b.tags)].sort((a, b) => b[1] - a[1] || compareNames(a[0], b[0]));
   const status = { syncing: 'Syncing…', saved: 'Up to date', offline: 'Offline', error: 'Needs attention' }[store.status];
   const section = (title, add) => h('div', { class: 'section' }, h('h2', {}, title),
-    add && h('button', { class: 'quiet', data: { key: `new-${title}` }, 'aria-label': 'New category', disabled: !store.canEdit, onclick: add }, 'New'));
+    add && h('button', { class: 'quiet', data: { key: `new-${title}` }, 'aria-label': 'New category', title: 'Shift+click to create it inside the open category', disabled: !store.canEdit, onclick: add }, 'New'));
 
-  // Top-level categories keep their own order; subcategories are listed by name.
   const children = Map.groupBy(doc.categories, (c) => c.parent);
   const nested = children.size > 1;
-  const total = (id) => [...descendants(doc, id)].reduce((sum, x) => sum + (perCategory.get(x) ?? 0), 0);
+  const total = (id) => { const below = descendants(doc, id); return doc.bookmarks.filter((b) => b.categories.some((c) => below.has(c))).length; };
   const current = view.category ? new Set(ancestors(doc, view.category)) : new Set();
   const branch = (depth, color, twist, item) => h('div', { class: 'branch', data: { depth: Math.min(depth, 5), color } }, h('i', { class: 'band' }), nested && (twist || h('span', { class: 'twist' })), item);
   const tree = (list, depth) => list.map((c) => {
@@ -247,16 +245,16 @@ function sidebar(doc) {
       class: 'twist', data: { key: `twist-${c.id}` }, 'aria-expanded': String(open), 'aria-label': `Subcategories of ${c.name}`,
       onclick: () => { if (open) opened.delete(c.id); else opened.add(c.id); if (open && current.has(c.id)) view.category = c.id; writeLocal(OPEN, [...opened]); viewChanged(); },
     }), navItem({ key: `c-${c.id}`, label: c.name, n: total(c.id), active: view.category === c.id, onclick: (e) => choose(e, 'category', c.id) })),
-    kids && open && tree([...kids].sort((a, b) => compareNames(a.name, b.name)), depth + 1)];
+    kids && open && tree(kids, depth + 1)];
   });
 
   return [
     h('div', { class: 'brand' }, h('h1', {}, 'Bookmarks'),
       h('button', { class: 'quiet status', data: { key: 'status', state: store.status }, title: 'Check for changes now', onclick: () => store.sync() }, status)),
     navItem({ key: 'all', label: 'All bookmarks', n: doc.bookmarks.length, active: view.category === undefined && !view.tags.length, onclick: () => go({ category: undefined, tags: [] }) }),
-    section('Categories', () => editCategory(null)),
+    section('Categories', (e) => editCategory(null, (e.shiftKey && view.category) || null)), // Shift: inside the open one
     h('div', { class: 'bands' }, tree(children.get(null) ?? [], 0),
-      branch(0, 'none', null, navItem({ key: 'c-none', label: 'No category', n: perCategory.get(null) ?? 0, active: view.category === null, onclick: (e) => choose(e, 'category', null) }))),
+      branch(0, 'none', null, navItem({ key: 'c-none', label: 'No category', n: doc.bookmarks.filter((b) => !b.categories.length).length, active: view.category === null, onclick: (e) => choose(e, 'category', null) }))),
     tags.length > 0 && section('Tags'),
     h('div', { class: 'tags' },
       tags.slice(0, allTags ? undefined : 30).map(([t, n]) => h('button', {
@@ -294,12 +292,13 @@ function heading(doc) {
 
 function row(b) {
   const { doc } = store;
-  const c = byId(doc.categories, b.category);
-  const path = categoryPath(doc, b.category);
+  const inside = view.category && descendants(doc, view.category);
+  const c = byId(doc.categories, b.categories.find((x) => inside && inside.has(x)) ?? b.categories[0]);
+  const path = (id) => categoryPath(doc, id).join(' › ');
   const opens = linkKind(b.url) === 'open';
   const date = b.added && !Number.isNaN(Date.parse(b.added)) ? new Date(b.added) : null;
   return h('li', { class: 'row', draggable: store.canEdit && 'true', data: { id: b.id, color: c?.color ?? 'none' } },
-    h('i', { class: 'band', title: path.join(' › ') || 'No category' }),
+    h('i', { class: 'band', title: b.categories.map(path).join(', ') || 'No category' }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: selected.has(b.id), 'aria-label': `Select ${b.title}` })),
     h('div', { class: 'text' },
       opens ? h('a', { class: 'title', href: b.url, target: '_blank', rel: 'noopener noreferrer', title: b.url }, b.title)
@@ -307,7 +306,7 @@ function row(b) {
       h('div', { class: 'meta' },
         !opens && h('button', { class: 'copy', data: { act: 'copy' }, title: 'Web pages cannot open this kind of address' }, 'Copy address'),
         h('span', { class: 'site' }, site(b.url)),
-        path.length > 0 && h('button', { class: 'in', data: { act: 'category', category: b.category }, title: path.join(' › ') }, path.at(-1)),
+        b.categories.map((id) => h('button', { class: 'in', data: { act: 'category', category: id }, title: path(id) }, byId(doc.categories, id).name)),
         b.tags.map((t) => h('button', { class: 'tag', data: { act: 'tag', tag: t } }, t)))),
     date && h('time', { datetime: b.added }, date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })),
     h('button', { class: 'quiet edit', data: { act: 'edit', key: `edit-${b.id}` }, 'aria-label': `Edit ${b.title}`, disabled: !store.canEdit }, 'Edit'));
@@ -367,11 +366,12 @@ function dragStart(e) {
   });
 }
 
-/** The category under the pointer. */
+/** The category under the pointer. With Ctrl held the bookmarks are added to it and stay where they are too. */
 function dropTarget(e) {
   const nav = e.target.closest('.branch')?.querySelector('.nav');
   const [, id] = nav?.dataset.key.match(/^c-(.+)$/) ?? [];
-  return id && { key: nav.dataset.key, id: id === 'none' ? null : id };
+  const copy = e.ctrlKey || e.altKey;
+  return id && !(copy && id === 'none') && { key: nav.dataset.key, id: id === 'none' ? null : id, copy };
 }
 function markOver(key) {
   drag.over = key;
@@ -382,7 +382,7 @@ function dragOver(e) {
   const target = drag && dropTarget(e);
   if (!target) { if (drag?.over) markOver(null); return; }
   e.preventDefault();
-  e.dataTransfer.dropEffect = 'move';
+  e.dataTransfer.dropEffect = target.copy ? 'copy' : 'move';
   if (drag.over !== target.key) { markOver(target.key); drag.since = Date.now(); return; }
   // Resting on a closed category opens it. The browser repeats this event while the pointer is still.
   const { doc } = store;
@@ -398,15 +398,19 @@ function dropOn(e) {
   const target = drag && dropTarget(e);
   if (!target) return;
   e.preventDefault();
-  const { id } = target;
+  const { id, copy } = target;
   const { doc } = store;
   const dragged = drag.ids.map((x) => byId(doc.bookmarks, x)).filter(Boolean);
-  const moving = dragged.filter((b) => b.category !== id);
+  // Dragged out of an open category, a bookmark leaves that one and stays in its others.
+  const from = view.category ? descendants(doc, view.category) : undefined;
+  const result = patchBookmarks(doc, dragged.map((b) => b.id), copy ? { alsoIn: id } : { category: id, from });
+  const moving = dragged.filter((b) => { const now = byId(result.bookmarks, b.id).categories; return now.length !== b.categories.length || now.some((c) => !b.categories.includes(c)); });
   endDrag(id ? ancestors(doc, id) : []);
   const place = quoted(byId(doc.categories, id)?.name ?? 'No category');
   if (!moving.length) { toast(`Already in ${place}.`); return; }
-  selected.clear();
-  change(`Move ${moving.length === 1 ? quoted(moving[0].title) : count(moving.length)} to ${place}`, (d) => patchBookmarks(d, moving.map((b) => b.id), { category: id }));
+  if (!copy) selected.clear();
+  const what = moving.length === 1 ? quoted(moving[0].title) : count(moving.length);
+  change(`${copy ? 'Add' : 'Move'} ${what} to ${place}`, (d) => patchBookmarks(d, moving.map((b) => b.id), copy ? { alsoIn: id } : { category: id, from }));
 }
 
 /** Categories that opened on the way close again, except the ones leading to where the bookmarks went. */
@@ -500,13 +504,29 @@ function categorySelect(value, { exclude = new Set(), first = [['', 'No category
     for (const c of list) {
       if (exclude.has(c.id)) continue;
       options.push(h('option', { value: c.id }, `${'\u2003'.repeat(depth)}${c.name}`));
-      add([...(children.get(c.id) ?? [])].sort((a, b) => compareNames(a.name, b.name)), depth + 1);
+      add(children.get(c.id) ?? [], depth + 1);
     }
   };
   add(children.get(null) ?? [], 0);
   const el = h('select', {}, options);
   el.value = value ?? '';
   return el;
+}
+/** One select per category, and a button for one more. */
+function categoryInput(ids) {
+  const box = h('div', { class: 'selects' });
+  const add = (id) => {
+    const el = categorySelect(id);
+    el.setAttribute('aria-label', 'Category');
+    box.append(el);
+    return el;
+  };
+  (ids.length ? ids : [null]).forEach(add);
+  return {
+    box,
+    more: h('button', { type: 'button', class: 'quiet', onclick: () => add(null).focus() }, 'Add to another category'),
+    value: () => [...new Set([...box.children].map((el) => el.value).filter(Boolean))],
+  };
 }
 const splitTags = (text) => cleanTags(text.split(','));
 
@@ -535,23 +555,23 @@ function tagInput(tags = [], from = store.doc.bookmarks) {
 function editBookmark(id, preset = {}, done) {
   const old = id ? byId(store.doc.bookmarks, id) : null;
   if (id && !old) return;
-  const from = old ?? { title: '', url: '', category: view.category ?? null, tags: view.tags, note: '', ...preset };
+  const from = old ?? { title: '', url: '', categories: view.category ? [view.category] : [], tags: view.tags, note: '', ...preset };
   const url = h('input', { type: 'text', inputmode: 'url', value: from.url, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
   const title = h('input', { value: from.titlePending ? '' : from.title, autocomplete: 'off', placeholder: 'Leave empty to use the page’s title' });
-  const category = categorySelect(from.category);
+  const categories = categoryInput(from.categories);
   const tags = tagInput(from.tags);
   const note = h('textarea', { rows: 2, value: from.note ?? '' });
   const hint = h('small', { role: 'status' });
   const address = () => { const v = url.value.trim(); return !v || /^[a-z][a-z0-9+.-]*:/i.test(v) && !/^[^/:]+\.[^/:]+:\d/.test(v) ? v : `https://${v}`; };
   const twin = () => { const k = urlKey(address()); return k && store.doc.bookmarks.find((b) => b.id !== id && urlKey(b.url) === k); };
-  const check = () => { const t = address() && twin(); hint.textContent = t ? `Already saved as ${quoted(t.title)}${t.category ? ` in ${categoryPath(store.doc, t.category).join(' › ')}` : ''}.` : ''; };
+  const check = () => { const t = address() && twin(); hint.textContent = t ? `Already saved as ${quoted(t.title)}${t.categories.length ? ` in ${t.categories.map((c) => categoryPath(store.doc, c).join(' › ')).join(', ')}` : ''}.` : ''; };
   url.addEventListener('input', check); check();
 
   const el = dialog({
     title: old ? 'Edit bookmark' : 'Add bookmark',
     save: old ? 'Save changes' : 'Add bookmark',
     body: [h('label', { class: 'field' }, h('span', {}, 'Address'), url, hint), field('Title', title),
-      field('Category', category),
+      h('div', { class: 'field' }, h('span', {}, 'Category'), categories.box, categories.more),
       h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Tags'), tags.input), tags.box), field('Note', note)],
     onsave: () => {
       const v = address();
@@ -560,7 +580,7 @@ function editBookmark(id, preset = {}, done) {
       // Without a title the address stands in until the data repo has looked up the real one.
       const titlePending = !title.value.trim() && /^https?:/i.test(v) ? true : undefined;
       if (titlePending) titlesUntil = Date.now() + 5 * 60_000;
-      const next = { title: title.value.trim() || v, titlePending, url: v, category: category.value || null, tags: tags.value(), note: note.value.trim() };
+      const next = { title: title.value.trim() || v, titlePending, url: v, categories: categories.value(), tags: tags.value(), note: note.value.trim() };
       if (!next.note && !old?.note) delete next.note;
       let ok;
       if (old) {
@@ -585,18 +605,19 @@ function editBookmark(id, preset = {}, done) {
 function editMany(ids) {
   const keep = ['keep', 'Leave as it is'];
   const category = categorySelect('keep', { first: [keep, ['', 'No category']] });
+  const alsoIn = categorySelect('', { first: [['', 'Leave as it is']] });
   const add = tagInput();
   const drop = tagInput([], store.doc.bookmarks.filter((b) => ids.includes(b.id)));
   dialog({
     title: `Edit ${count(ids.length)}`,
     save: 'Save changes',
-    body: [field('Category', category),
+    body: [h('div', { class: 'pair' }, field('Move to category', category), field('Add to category', alsoIn)),
       h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Add tags'), add.input), add.box),
       h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Remove tags'), drop.input), drop.box)],
     onsave: () => {
       const pick = (el) => (el.value === 'keep' ? undefined : el.value || null);
-      const patch = { category: pick(category), addTags: add.value(), removeTags: drop.value() };
-      if (patch.category === undefined && !patch.addTags.length && !patch.removeTags.length) return 'Choose something to change.';
+      const patch = { category: pick(category), alsoIn: alsoIn.value || undefined, addTags: add.value(), removeTags: drop.value() };
+      if (patch.category === undefined && !patch.alsoIn && !patch.addTags.length && !patch.removeTags.length) return 'Choose something to change.';
       selected.clear();
       change(`Edit ${count(ids.length)}`, (d) => patchBookmarks(d, ids, patch));
       return undefined;
@@ -607,7 +628,7 @@ function editMany(ids) {
 function editCategory(id, parent = null) {
   const old = id ? byId(store.doc.categories, id) : null;
   const below = old ? descendants(store.doc, id) : new Set();
-  const inIt = store.doc.bookmarks.filter((b) => below.has(b.category)).length;
+  const inIt = store.doc.bookmarks.filter((b) => b.categories.length && b.categories.every((c) => below.has(c))).length;
   const contents = [inIt > 0 && count(inIt), below.size > 1 && (below.size === 2 ? '1 subcategory' : `${below.size - 1} subcategories`)].filter(Boolean).join(' and ');
   const used = new Set(store.doc.categories.map((c) => c.color));
   const chosen = old?.color ?? byId(store.doc.categories, parent)?.color ?? COLORS.find((c) => !used.has(c)) ?? 'grey';
@@ -670,7 +691,7 @@ function showSettings() {
         h('small', {}, 'Drag this button to your bookmarks bar. Click it on any page to save that page here.'),
         h('a', { class: 'bookmarklet', href: script, onclick: (e) => { e.preventDefault(); toast('Drag this button to your bookmarks bar instead of clicking it.'); } }, 'Save this page')),
       h('div', { class: 'field' }, h('span', {}, 'Keyboard'),
-        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click on an empty part of a row selects everything from the last one you selected, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search. Shift+click a category or tag, in the sidebar or on a bookmark, to combine it with what is showing.')),
+        h('small', {}, 'Ctrl+click selects a bookmark, Shift+click on an empty part of a row selects everything from the last one you selected, and Ctrl+A selects everything in the list. Ctrl+Z undoes, Ctrl+Y redoes. Delete removes what is selected, Esc clears the selection, and / jumps to search. Drag bookmarks onto a category to move them, or hold Ctrl to add them to it as well. Shift+click a category or tag, in the sidebar or on a bookmark, to combine it with what is showing.')),
       h('div', { class: 'field' }, h('span', {}, 'This device'),
         h('small', {}, `Connected to bookmarks.json in ${store.remote.name}.`),
         h('div', { class: 'actions' },
